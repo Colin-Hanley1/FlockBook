@@ -69,6 +69,10 @@
 
     <footer class="site-footer"><span>FLOCKBOOK / LIFE LIST</span><span>Supabase + iNaturalist</span></footer>
     <div class="toast" id="toast" role="status" aria-live="polite"><span>!</span><span id="toastMessage"></span></div>
+    <div class="image-lightbox" id="imageLightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lightboxCaption">
+      <button class="lightbox-close" id="closeLightbox" type="button" aria-label="Close image">Close</button>
+      <figure><img id="lightboxImage" alt="" /><figcaption id="lightboxCaption"></figcaption></figure>
+    </div>
 
     <script src="supabase-config.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>

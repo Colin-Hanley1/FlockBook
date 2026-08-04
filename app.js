@@ -95,7 +95,7 @@ function renderEntries() {
   list.innerHTML = items.map((item, index) => {
     const date = monthLabel(item.date);
     const photo = item.image
-      ? `<div class="entry-photo"><img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" onerror="this.closest('.entry-photo').innerHTML='<div class=\"photo-placeholder\">no photo</div>'" /></div>`
+      ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" /></div>`
       : `<div class="entry-photo"><div class="photo-placeholder">no photo</div></div>`;
     return `<article class="entry-card" style="animation-delay:${Math.min(index * 45, 240)}ms">
       <div class="entry-date">${date.day}<span>${date.month}</span></div>
@@ -105,8 +105,26 @@ function renderEntries() {
     </article>`;
   }).join("");
 
+  $$(".entry-image", list).forEach(image => image.addEventListener("error", () => {
+    image.closest(".entry-photo").innerHTML = '<div class="photo-placeholder">no photo</div>';
+  }, { once: true }));
+
   empty.hidden = items.length > 0;
   updateStats();
+}
+
+function openLightbox(image) {
+  $("#lightboxImage").src = image.currentSrc || image.src;
+  $("#lightboxImage").alt = image.alt;
+  $("#lightboxCaption").textContent = image.alt;
+  $("#imageLightbox").hidden = false;
+  document.body.style.overflow = "hidden";
+}
+
+function closeLightbox() {
+  $("#imageLightbox").hidden = true;
+  $("#lightboxImage").removeAttribute("src");
+  document.body.style.overflow = "";
 }
 
 async function loadSightings() {
@@ -162,7 +180,7 @@ async function initSupabase() {
   renderAuthPanel();
   if (!isConfigured()) {
     setConnection("add Supabase config", "error");
-    setEmptyState("Connect your notebook first.", "Add your Supabase details to supabase-config.js to begin.");
+    setEmptyState("Connect Supabase first.", "Add your Supabase details to supabase-config.js to begin.");
     renderEntries();
     return;
   }
@@ -388,7 +406,15 @@ function init() {
   $("#refreshButton").addEventListener("click", loadSightings);
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
   $$(".filter-tab").forEach(button => button.addEventListener("click", () => { state.activeFilter = button.dataset.filter; $$(".filter-tab").forEach(tab => tab.classList.toggle("active", tab === button)); renderEntries(); }));
-  $("#entriesList").addEventListener("click", event => { const button = event.target.closest("[data-delete-id]"); if (button) deleteSighting(button.dataset.deleteId); });
+  $("#entriesList").addEventListener("click", event => {
+    const image = event.target.closest(".entry-image");
+    if (image) { openLightbox(image); return; }
+    const button = event.target.closest("[data-delete-id]");
+    if (button) deleteSighting(button.dataset.deleteId);
+  });
+  $("#closeLightbox").addEventListener("click", closeLightbox);
+  $("#imageLightbox").addEventListener("click", event => { if (event.target === $("#imageLightbox")) closeLightbox(); });
+  document.addEventListener("keydown", event => { if (event.key === "Escape" && !$("#imageLightbox").hidden) closeLightbox(); });
   document.addEventListener("click", event => {
     if (!event.target.closest(".lookup-block")) $("#lookupSuggestions").hidden = true;
     if (!event.target.closest(".bird-input")) $("#formSuggestions").hidden = true;
