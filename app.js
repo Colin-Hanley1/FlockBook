@@ -112,7 +112,7 @@ function renderEntries() {
 async function loadSightings() {
   if (!state.client || !state.user) {
     state.sightings = [];
-    setEmptyState(isConfigured() ? "Your notebook is waiting." : "Connect your notebook first.", isConfigured() ? "Sign in, then save your first field note above." : "Add your Supabase details to supabase-config.js to begin.");
+    setEmptyState(isConfigured() ? "No sightings yet." : "Connect Supabase first.", isConfigured() ? "Sign in to load or add sightings." : "Add your Supabase details to supabase-config.js to begin.");
     renderEntries();
     return;
   }
@@ -153,7 +153,7 @@ function applySession(session) {
   } else if (isConfigured()) {
     setConnection("sign in to sync");
     state.sightings = [];
-    setEmptyState("Your notebook is waiting.", "Sign in, then save your first field note above.");
+    setEmptyState("No sightings yet.", "Sign in to load or add sightings.");
     renderEntries();
   }
 }

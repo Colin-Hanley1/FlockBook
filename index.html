@@ -3,87 +3,72 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f3efe5" />
-    <title>Flockbook — Field journal</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Fraunces:opsz,wght@9..144,500;9..144,600&display=swap" rel="stylesheet" />
+    <meta name="theme-color" content="#eef7fd" />
+    <title>Flockbook — Life list</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <div class="paper-grain" aria-hidden="true"></div>
+    <div class="paper-grid" aria-hidden="true"></div>
 
     <header class="site-header">
       <a class="brand" href="#top" aria-label="Flockbook home">
-        <span class="brand-bird" aria-hidden="true">
-          <svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 22.8C11.2 12 21.6 9.2 29.7 13.1c4.6 2.2 5.4 7.6 1.5 10.8-3.6 2.9-9.2 1.2-11.9-1.8C16.7 19.3 12.3 18.9 7 22.8Z" fill="currentColor"/><path d="m8.4 23.6 12.7 5.9M28.6 14.1l4.2-4.3M30.7 19.2H36" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        </span>
-        <span><strong>flockbook</strong><small>personal field journal</small></span>
+        <span class="brand-bird" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 22.8C11.2 12 21.6 9.2 29.7 13.1c4.6 2.2 5.4 7.6 1.5 10.8-3.6 2.9-9.2 1.2-11.9-1.8C16.7 19.3 12.3 18.9 7 22.8Z" fill="currentColor"/><path d="m8.4 23.6 12.7 5.9M28.6 14.1l4.2-4.3M30.7 19.2H36" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+        <span><strong>flockbook</strong><small>bird life list</small></span>
       </a>
-      <div class="header-actions">
-        <span class="connection-status" id="connectionStatus"><i></i><span>checking connection</span></span>
-        <button class="auth-button" id="authToggle" type="button">Sign in to sync</button>
-      </div>
+      <div class="header-actions"><span class="connection-status" id="connectionStatus"><i></i><span>checking connection</span></span><button class="auth-button" id="authToggle" type="button">Sign in</button></div>
     </header>
 
     <div class="auth-panel" id="authPanel" hidden>
-      <div class="auth-copy"><span class="mini-label">YOUR PRIVATE JOURNAL</span><strong id="authHeading">Sign in with email + password</strong><p id="authMessage">Your sightings and field photos will stay with your Supabase account.</p></div>
-      <form id="authForm" class="auth-form"><div class="auth-fields"><label for="authEmail">Email address<input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" required /></label><label for="authPassword">Password<input id="authPassword" type="password" autocomplete="current-password" placeholder="at least 6 characters" minlength="6" required /></label></div><div class="auth-form-actions"><button class="small-button" id="authSubmit" type="submit">Sign in <span>↗</span></button><button class="auth-mode-toggle" id="authModeToggle" type="button">Need an account? Create one</button></div></form>
+      <div class="auth-copy"><span class="mini-label">ACCOUNT</span><strong id="authHeading">Sign in with email + password</strong><p id="authMessage">Your sightings and photos are stored in Supabase.</p></div>
+      <form id="authForm" class="auth-form"><div class="auth-fields"><label for="authEmail">Email address<input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" required /></label><label for="authPassword">Password<input id="authPassword" type="password" autocomplete="current-password" placeholder="at least 6 characters" minlength="6" required /></label></div><div class="auth-form-actions"><button class="small-button" id="authSubmit" type="submit">Sign in</button><button class="auth-mode-toggle" id="authModeToggle" type="button">Create account</button></div></form>
       <button class="signout-button" id="signoutButton" type="button" hidden>Sign out</button>
     </div>
 
     <main class="journal-shell" id="top">
       <section class="journal-intro" aria-labelledby="journalTitle">
-        <div class="folio-label"><span>FIELD JOURNAL</span><span>VOL. 01 · SPRING</span></div>
-        <h1 id="journalTitle">Birds,<br /><em>remembered.</em></h1>
-        <p class="intro-copy">A quiet place for the birds that stop by, pass through, and make a day feel a little wilder.</p>
+        <div class="folio-label"><span>FLOCKBOOK</span><span>PERSONAL LIFE LIST</span></div>
+        <h1 id="journalTitle">Life list</h1>
+        <p class="intro-copy">Track species, dates, locations, notes, and photos.</p>
         <div class="intro-rule"></div>
-        <div class="intro-sketch" aria-hidden="true">
-          <svg viewBox="0 0 260 95" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 76.5c47 0 77-3.5 106-17.5 26-12.6 47-28.2 63-49" stroke="currentColor" stroke-width="1.4"/><path d="M170 18c-9-2-16.5-10.5-16-17M177 13c-1-8.5 2.2-14 8-17M184 17c6-5.2 12-6.5 18-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M159 34c-8-16.5 1.5-29 15-30.5 13.5-1.5 24.8 8.3 24.4 19.3-.4 11-11.5 18.5-23.2 17.5-7.7-.7-12.8-3.2-16.2-6.3Z" stroke="currentColor" stroke-width="1.4"/><path d="m198 12 16-5-12.5 10M173 15c-1 6.6.7 13 5.2 19" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="186" cy="10" r="1.5" fill="currentColor"/></svg>
-          <span>✳ keep looking up</span>
-        </div>
-        <dl class="journal-stats"><div><dt id="speciesCount">0</dt><dd>species logged</dd></div><div><dt id="placeCount">0</dt><dd>places visited</dd></div><div><dt id="photoCount">0</dt><dd>field photos</dd></div></dl>
+        <dl class="journal-stats"><div><dt id="speciesCount">0</dt><dd>species</dd></div><div><dt id="placeCount">0</dt><dd>places</dd></div><div><dt id="photoCount">0</dt><dd>photos</dd></div></dl>
 
         <section class="lookup-block" aria-labelledby="lookupTitle">
-          <div class="block-label">FIELD GUIDE · ONLINE</div>
-          <h2 id="lookupTitle">Name that bird</h2>
-          <p>Search the web when a common name needs a Latin one.</p>
-          <label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="lookupInput" type="search" autocomplete="off" placeholder="try robin, warbler..." /><span id="lookupSpinner" class="spinner" hidden></span></label>
+          <div class="block-label">ONLINE LOOKUP</div>
+          <h2 id="lookupTitle">Scientific name</h2>
+          <p>Search iNaturalist by common or scientific name.</p>
+          <label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="lookupInput" type="search" autocomplete="off" placeholder="Search species" /><span id="lookupSpinner" class="spinner" hidden></span></label>
           <div class="lookup-suggestions" id="lookupSuggestions" hidden></div>
-          <div class="lookup-result" id="lookupResult"><span>Search results will appear here.</span></div>
-          <div class="lookup-source">source: iNaturalist taxa API</div>
+          <div class="lookup-result" id="lookupResult"><span>Results appear here.</span></div>
+          <div class="lookup-source">Source: iNaturalist</div>
         </section>
       </section>
 
       <section class="journal-entries" aria-labelledby="entriesTitle">
-        <div class="entries-heading">
-          <div><div class="block-label">THE NOTEBOOK</div><h2 id="entriesTitle">Recent sightings <span id="entryCount">0</span></h2></div>
-          <button class="refresh-button" id="refreshButton" type="button" aria-label="Refresh sightings">↻ refresh</button>
-        </div>
+        <div class="entries-heading"><div><div class="block-label">SIGHTINGS</div><h2 id="entriesTitle">Recent sightings <span id="entryCount">0</span></h2></div><button class="refresh-button" id="refreshButton" type="button" aria-label="Refresh sightings">Refresh</button></div>
 
         <form class="entry-form" id="sightingForm">
-          <div class="form-heading"><span class="form-number">01</span><div><div class="block-label">NEW ENTRY</div><h3>What did you find?</h3></div><span class="form-date" id="formDateLabel">TODAY</span></div>
+          <div class="form-heading"><div><div class="block-label">ADD SIGHTING</div><h3>New sighting</h3></div><span class="form-date" id="formDateLabel">TODAY</span></div>
           <div class="form-grid">
-            <label class="field field-wide"><span>Common name <b>*</b></span><div class="bird-input"><input id="birdName" name="birdName" type="text" autocomplete="off" placeholder="Cedar waxwing" required /><span>✦</span></div><div class="form-suggestions" id="formSuggestions" hidden></div></label>
-            <label class="field"><span>Scientific name</span><input id="scientificName" name="scientificName" type="text" placeholder="select from lookup" /></label>
+            <label class="field field-wide"><span>Common name <b>*</b></span><div class="bird-input"><input id="birdName" name="birdName" type="text" autocomplete="off" placeholder="Common name" required /><span></span></div><div class="form-suggestions" id="formSuggestions" hidden></div></label>
+            <label class="field"><span>Scientific name</span><input id="scientificName" name="scientificName" type="text" placeholder="Optional" /></label>
             <label class="field"><span>Date seen <b>*</b></span><input id="seenDate" name="seenDate" type="date" required /></label>
-            <label class="field"><span>Location <b>*</b></span><input id="location" name="location" type="text" placeholder="Park, trail, backyard" required /></label>
+            <label class="field"><span>Location <b>*</b></span><input id="location" name="location" type="text" placeholder="Park, trail, or backyard" required /></label>
             <label class="field"><span>Bird type</span><select id="birdType" name="birdType"><option value="songbird">Songbird</option><option value="shorebird">Shorebird</option><option value="raptor">Raptor</option><option value="waterfowl">Waterfowl</option><option value="other">Other</option></select></label>
-            <label class="field field-wide"><span>Field note</span><textarea id="fieldNote" name="fieldNote" rows="2" placeholder="A small detail worth keeping..."></textarea></label>
-            <label class="photo-field" for="photoInput"><span class="upload-mark">+</span><span><strong>Attach a photo</strong><small>stored in Supabase Storage</small></span><input id="photoInput" name="photo" type="file" accept="image/*" /></label>
-            <div class="photo-preview" id="photoPreview" hidden><img id="previewImage" alt="Selected photo preview" /><button id="removePhoto" type="button">remove</button></div>
+            <label class="field field-wide"><span>Notes</span><textarea id="fieldNote" name="fieldNote" rows="2" placeholder="Optional"></textarea></label>
+            <label class="photo-field" for="photoInput"><span class="upload-mark">+</span><span><strong>Photo</strong><small>Stored in Supabase Storage</small></span><input id="photoInput" name="photo" type="file" accept="image/*" /></label>
+            <div class="photo-preview" id="photoPreview" hidden><img id="previewImage" alt="Selected photo preview" /><button id="removePhoto" type="button">Remove</button></div>
           </div>
-          <div class="form-footer"><span class="required-note"><b>*</b> required</span><button class="save-button" type="submit">Save sighting <span>↗</span></button></div>
+          <div class="form-footer"><span class="required-note"><b>*</b> required</span><button class="save-button" type="submit">Save sighting</button></div>
         </form>
 
-        <div class="entries-toolbar"><label class="entries-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="listSearch" type="search" placeholder="search your notes" /></label><div class="filter-tabs"><button class="filter-tab active" data-filter="all" type="button">all</button><button class="filter-tab" data-filter="songbird" type="button">songbirds</button><button class="filter-tab" data-filter="shorebird" type="button">shorebirds</button></div></div>
+        <div class="entries-toolbar"><label class="entries-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="listSearch" type="search" placeholder="Search sightings" /></label><div class="filter-tabs"><button class="filter-tab active" data-filter="all" type="button">All</button><button class="filter-tab" data-filter="songbird" type="button">Songbirds</button><button class="filter-tab" data-filter="shorebird" type="button">Shorebirds</button></div></div>
         <div class="entries-list" id="entriesList"></div>
-        <div class="entries-empty" id="entriesEmpty"><span class="empty-mark">⌁</span><h3>Your notebook is waiting.</h3><p>Sign in, then save your first field note above.</p></div>
+        <div class="entries-empty" id="entriesEmpty"><h3>No sightings yet.</h3><p>Sign in to load or add sightings.</p></div>
       </section>
     </main>
 
-    <footer class="site-footer"><span>FLOCKBOOK / A DIGITAL FIELD JOURNAL</span><span>✳ made for slow looking</span></footer>
-    <div class="toast" id="toast" role="status" aria-live="polite"><span>✦</span><span id="toastMessage"></span></div>
+    <footer class="site-footer"><span>FLOCKBOOK / LIFE LIST</span><span>Supabase + iNaturalist</span></footer>
+    <div class="toast" id="toast" role="status" aria-live="polite"><span>!</span><span id="toastMessage"></span></div>
 
     <script src="supabase-config.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
