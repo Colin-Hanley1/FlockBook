@@ -1,0 +1,387 @@
+const config = window.FLOCKBOOK_CONFIG || {};
+
+const state = {
+  client: null,
+  user: null,
+  sightings: [],
+  activeFilter: "all",
+  search: "",
+  photoFile: null,
+  previewDataUrl: "",
+  lookupTimer: null,
+  lookupController: null
+};
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function isConfigured() {
+  return Boolean(config.supabaseUrl && config.supabaseAnonKey && !config.supabaseUrl.includes("YOUR_"));
+}
+
+function setConnection(label, status = "") {
+  const element = $("#connectionStatus");
+  element.className = `connection-status ${status}`;
+  element.innerHTML = `<i></i><span>${escapeHtml(label)}</span>`;
+}
+
+function escapeHtml(value = "") {
+  return String(value).replace(/[&<>'"]/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));
+}
+
+function randomId() {
+  return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function formatDate(dateString) {
+  if (!dateString) return "—";
+  const [year, month, day] = dateString.split("-").map(Number);
+  return new Intl.DateTimeFormat("en", { month: "short", day: "numeric", year: "numeric" }).format(new Date(year, month - 1, day));
+}
+
+function monthLabel(dateString) {
+  if (!dateString) return "—";
+  const [, month, day] = dateString.split("-").map(Number);
+  return { month: new Intl.DateTimeFormat("en", { month: "short" }).format(new Date(2024, month - 1, 1)).toUpperCase(), day };
+}
+
+function normalizeRow(row) {
+  let image = "";
+  if (row.photo_path && state.client) {
+    image = state.client.storage.from(config.storageBucket || "field-photos").getPublicUrl(row.photo_path).data.publicUrl;
+  }
+  return {
+    id: row.id,
+    species: row.species,
+    scientific: row.scientific_name || "",
+    date: row.seen_on,
+    location: row.location,
+    type: row.bird_type || "other",
+    note: row.notes || "",
+    photoPath: row.photo_path || "",
+    image
+  };
+}
+
+function setEmptyState(title, message) {
+  $("#entriesEmpty").innerHTML = `<span class="empty-mark">⌁</span><h3>${escapeHtml(title)}</h3><p>${escapeHtml(message)}</p>`;
+}
+
+function updateStats() {
+  const species = new Set(state.sightings.map(item => item.species.trim().toLowerCase())).size;
+  const places = new Set(state.sightings.map(item => item.location.trim().toLowerCase())).size;
+  const photos = state.sightings.filter(item => item.image || item.photoPath).length;
+  $("#speciesCount").textContent = species;
+  $("#placeCount").textContent = places;
+  $("#photoCount").textContent = photos;
+  $("#entryCount").textContent = state.sightings.length;
+}
+
+function visibleSightings() {
+  const query = state.search.trim().toLowerCase();
+  return state.sightings.filter(item => {
+    const filterMatch = state.activeFilter === "all" || item.type === state.activeFilter;
+    const searchText = `${item.species} ${item.scientific} ${item.location} ${item.note}`.toLowerCase();
+    return filterMatch && (!query || searchText.includes(query));
+  });
+}
+
+function renderEntries() {
+  const list = $("#entriesList");
+  const empty = $("#entriesEmpty");
+  const items = visibleSightings();
+
+  list.innerHTML = items.map((item, index) => {
+    const date = monthLabel(item.date);
+    const photo = item.image
+      ? `<div class="entry-photo"><img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" onerror="this.closest('.entry-photo').innerHTML='<div class=\"photo-placeholder\">no photo</div>'" /></div>`
+      : `<div class="entry-photo"><div class="photo-placeholder">no photo</div></div>`;
+    return `<article class="entry-card" style="animation-delay:${Math.min(index * 45, 240)}ms">
+      <div class="entry-date">${date.day}<span>${date.month}</span></div>
+      <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span><span class="type-tag">${escapeHtml(item.type)}</span></div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
+      ${photo}
+      <button class="delete-entry" data-delete-id="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.species)}">×</button>
+    </article>`;
+  }).join("");
+
+  empty.hidden = items.length > 0;
+  updateStats();
+}
+
+async function loadSightings() {
+  if (!state.client || !state.user) {
+    state.sightings = [];
+    setEmptyState(isConfigured() ? "Your notebook is waiting." : "Connect your notebook first.", isConfigured() ? "Sign in, then save your first field note above." : "Add your Supabase details to supabase-config.js to begin.");
+    renderEntries();
+    return;
+  }
+
+  setConnection("loading journal");
+  const { data, error } = await state.client.from("sightings").select("id, species, scientific_name, seen_on, location, bird_type, notes, photo_path, created_at").order("seen_on", { ascending: false }).order("created_at", { ascending: false });
+  if (error) {
+    setConnection("sync error", "error");
+    setEmptyState("Couldn’t open the notebook.", error.message);
+    showToast("Could not load your sightings");
+    return;
+  }
+  state.sightings = (data || []).map(normalizeRow);
+  setConnection("synced", "ready");
+  renderEntries();
+}
+
+function renderAuthPanel() {
+  const signedIn = Boolean(state.user);
+  const configured = isConfigured();
+  $("#authHeading").textContent = signedIn ? "Your journal is synced" : (configured ? "Sign in with a magic link" : "Connect Supabase first");
+  $("#authMessage").textContent = signedIn ? state.user.email : (configured ? "Your sightings and field photos will stay with your Supabase account." : "Add your project URL and publishable/anon key in supabase-config.js, then reload.");
+  $("#authForm").hidden = signedIn || !configured;
+  $("#signoutButton").hidden = !signedIn;
+  $("#authToggle").textContent = signedIn ? "Signed in" : (configured ? "Sign in to sync" : "Set up sync");
+}
+
+function applySession(session) {
+  state.user = session?.user || null;
+  renderAuthPanel();
+  if (state.user) {
+    setConnection("synced", "ready");
+    loadSightings();
+  } else if (isConfigured()) {
+    setConnection("sign in to sync");
+    state.sightings = [];
+    setEmptyState("Your notebook is waiting.", "Sign in, then save your first field note above.");
+    renderEntries();
+  }
+}
+
+async function initSupabase() {
+  renderAuthPanel();
+  if (!isConfigured()) {
+    setConnection("add Supabase config", "error");
+    setEmptyState("Connect your notebook first.", "Add your Supabase details to supabase-config.js to begin.");
+    renderEntries();
+    return;
+  }
+  if (!window.supabase?.createClient) {
+    setConnection("Supabase library unavailable", "error");
+    setEmptyState("Couldn’t connect to Supabase.", "Check your network connection and try again.");
+    renderEntries();
+    return;
+  }
+
+  state.client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  state.client.auth.onAuthStateChange((_event, session) => { window.setTimeout(() => applySession(session), 0); });
+  const { data, error } = await state.client.auth.getSession();
+  if (error) {
+    setConnection("auth unavailable", "error");
+    showToast(error.message);
+    return;
+  }
+  applySession(data.session);
+}
+
+function openAuthPanel() {
+  $("#authPanel").hidden = !$("#authPanel").hidden;
+  if (!$("#authPanel").hidden && !state.user && isConfigured()) $("#authEmail").focus();
+}
+
+function showToast(message) {
+  $("#toastMessage").textContent = message;
+  $("#toast").classList.add("visible");
+  clearTimeout(showToast.timeout);
+  showToast.timeout = window.setTimeout(() => $("#toast").classList.remove("visible"), 3300);
+}
+
+function lookupItem(item) {
+  const family = item.ancestors?.find(ancestor => ancestor.rank === "family");
+  return {
+    common: item.preferred_common_name || item.name || "Unnamed taxon",
+    scientific: item.name || "",
+    family: family?.name || item.rank || "species",
+    sourcePhoto: item.default_photo?.medium_url || ""
+  };
+}
+
+function suggestionMarkup(items) {
+  return items.slice(0, 8).map(item => `<button class="suggestion-item" type="button" data-common="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}"><strong>${escapeHtml(item.common)}</strong><small><i>${escapeHtml(item.scientific)}</i> · ${escapeHtml(item.family)}</small></button>`).join("");
+}
+
+async function searchWebTaxa(query) {
+  if (state.lookupController) state.lookupController.abort();
+  state.lookupController = new AbortController();
+  const endpoint = new URL(config.lookupEndpoint || "https://api.inaturalist.org/v1/taxa");
+  endpoint.searchParams.set("q", query);
+  endpoint.searchParams.set("rank", "species");
+  endpoint.searchParams.set("per_page", "8");
+  endpoint.searchParams.set("locale", "en");
+  const response = await fetch(endpoint, { signal: state.lookupController.signal, headers: { Accept: "application/json" } });
+  if (!response.ok) throw new Error(`Lookup returned ${response.status}`);
+  const payload = await response.json();
+  return (payload.results || []).map(lookupItem).filter(item => item.scientific);
+}
+
+function renderLookupResult(item) {
+  $("#lookupResult").innerHTML = `<div class="result-common">${escapeHtml(item.common)}</div><div class="result-scientific">${escapeHtml(item.scientific)}</div><div class="result-detail">${escapeHtml(item.family)} · found online</div><button class="result-action" type="button" data-use-lookup="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}">use this in my entry ↗</button>`;
+}
+
+function showLookupState(message, className = "") {
+  $("#lookupResult").innerHTML = `<span class="${className}">${escapeHtml(message)}</span>`;
+}
+
+function scheduleLookup(input, suggestions, onSelect) {
+  const query = input.value.trim();
+  window.clearTimeout(state.lookupTimer);
+  suggestions.hidden = true;
+  if (query.length < 2) return;
+  state.lookupTimer = window.setTimeout(async () => {
+    if (suggestions === $("#lookupSuggestions")) {
+      $("#lookupSpinner").hidden = false;
+      showLookupState("searching the web...");
+    }
+    try {
+      const items = await searchWebTaxa(query);
+      if (suggestions === $("#lookupSuggestions")) $("#lookupSpinner").hidden = true;
+      if (!items.length) {
+        if (suggestions === $("#lookupSuggestions")) showLookupState("No matches found online.");
+        return;
+      }
+      suggestions.innerHTML = suggestionMarkup(items);
+      suggestions.hidden = false;
+      suggestions.onclick = event => {
+        const button = event.target.closest("[data-common]");
+        if (!button) return;
+        const item = { common: button.dataset.common, scientific: button.dataset.scientific, family: button.dataset.family };
+        onSelect(item);
+        suggestions.hidden = true;
+      };
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      if (suggestions === $("#lookupSuggestions")) {
+        $("#lookupSpinner").hidden = true;
+        showLookupState("Lookup unavailable right now.", "lookup-error");
+      }
+    }
+  }, 350);
+}
+
+function fillEntryFromLookup(item) {
+  $("#birdName").value = item.common;
+  $("#scientificName").value = item.scientific;
+  $("#formSuggestions").hidden = true;
+  $("#birdName").focus();
+}
+
+async function handleAdd(event) {
+  event.preventDefault();
+  if (!state.client || !state.user) {
+    showToast(isConfigured() ? "Sign in before saving a sighting" : "Add Supabase details before saving");
+    $("#authPanel").hidden = false;
+    if (isConfigured()) $("#authEmail").focus();
+    return;
+  }
+
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  const species = String(data.get("birdName") || "").trim();
+  let photoPath = "";
+  const saveButton = form.querySelector(".save-button");
+  saveButton.disabled = true;
+  saveButton.innerHTML = "Saving...";
+
+  try {
+    if (state.photoFile) {
+      const safeFileName = state.photoFile.name.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+      photoPath = `${state.user.id}/${randomId()}-${safeFileName}`;
+      const upload = await state.client.storage.from(config.storageBucket || "field-photos").upload(photoPath, state.photoFile, { upsert: false, contentType: state.photoFile.type || "image/jpeg" });
+      if (upload.error) throw upload.error;
+    }
+
+    const insert = await state.client.from("sightings").insert({ user_id: state.user.id, species, scientific_name: String(data.get("scientificName") || "").trim() || null, seen_on: String(data.get("seenDate")), location: String(data.get("location") || "").trim(), bird_type: String(data.get("birdType")), notes: String(data.get("fieldNote") || "").trim() || null, photo_path: photoPath || null }).select("id, species, scientific_name, seen_on, location, bird_type, notes, photo_path, created_at").single();
+    if (insert.error) throw insert.error;
+    state.sightings.unshift(normalizeRow(insert.data));
+    renderEntries();
+    resetForm();
+    showToast(`${species} saved to your notebook`);
+  } catch (error) {
+    if (photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([photoPath]);
+    showToast(error.message || "Could not save sighting");
+  } finally {
+    saveButton.disabled = false;
+    saveButton.innerHTML = "Save sighting <span>↗</span>";
+  }
+}
+
+function resetForm() {
+  $("#sightingForm").reset();
+  const today = new Date();
+  $("#seenDate").value = today.toISOString().slice(0, 10);
+  $("#formDateLabel").textContent = formatDate($("#seenDate").value).toUpperCase();
+  $("#photoPreview").hidden = true;
+  $("#previewImage").removeAttribute("src");
+  state.photoFile = null;
+  state.previewDataUrl = "";
+}
+
+async function deleteSighting(id) {
+  const item = state.sightings.find(sighting => sighting.id === id);
+  if (!item || !state.client || !state.user) return;
+  const { error } = await state.client.from("sightings").delete().eq("id", id);
+  if (error) { showToast(error.message); return; }
+  if (item.photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([item.photoPath]);
+  state.sightings = state.sightings.filter(sighting => sighting.id !== id);
+  renderEntries();
+  showToast("Entry removed from your notebook");
+}
+
+function init() {
+  resetForm();
+  renderEntries();
+
+  $("#authToggle").addEventListener("click", openAuthPanel);
+  $("#authForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!state.client) { showToast("Add Supabase details before signing in"); return; }
+    const email = $("#authEmail").value.trim();
+    const { error } = await state.client.auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.href } });
+    if (error) { showToast(error.message); return; }
+    $("#authMessage").textContent = `A sign-in link is on its way to ${email}.`;
+    showToast("Check your email for the sign-in link");
+  });
+  $("#signoutButton").addEventListener("click", async () => {
+    const { error } = await state.client.auth.signOut();
+    if (error) showToast(error.message);
+    else { $("#authPanel").hidden = true; showToast("Signed out"); }
+  });
+
+  $("#lookupInput").addEventListener("input", event => scheduleLookup(event.currentTarget, $("#lookupSuggestions"), renderLookupResult));
+  $("#formSuggestions").addEventListener("click", event => {
+    const button = event.target.closest("[data-common]");
+    if (button) fillEntryFromLookup({ common: button.dataset.common, scientific: button.dataset.scientific });
+  });
+  $("#birdName").addEventListener("input", event => scheduleLookup(event.currentTarget, $("#formSuggestions"), fillEntryFromLookup));
+  $("#lookupResult").addEventListener("click", event => {
+    const button = event.target.closest("[data-use-lookup]");
+    if (button) fillEntryFromLookup({ common: button.dataset.useLookup, scientific: button.dataset.scientific });
+  });
+  $("#photoInput").addEventListener("change", event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    state.photoFile = file;
+    const reader = new FileReader();
+    reader.addEventListener("load", () => { state.previewDataUrl = reader.result; $("#previewImage").src = state.previewDataUrl; $("#photoPreview").hidden = false; });
+    reader.readAsDataURL(file);
+  });
+  $("#removePhoto").addEventListener("click", () => { $("#photoInput").value = ""; $("#photoPreview").hidden = true; state.photoFile = null; state.previewDataUrl = ""; });
+  $("#sightingForm").addEventListener("submit", handleAdd);
+  $("#refreshButton").addEventListener("click", loadSightings);
+  $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
+  $$(".filter-tab").forEach(button => button.addEventListener("click", () => { state.activeFilter = button.dataset.filter; $$(".filter-tab").forEach(tab => tab.classList.toggle("active", tab === button)); renderEntries(); }));
+  $("#entriesList").addEventListener("click", event => { const button = event.target.closest("[data-delete-id]"); if (button) deleteSighting(button.dataset.deleteId); });
+  document.addEventListener("click", event => {
+    if (!event.target.closest(".lookup-block")) $("#lookupSuggestions").hidden = true;
+    if (!event.target.closest(".bird-input")) $("#formSuggestions").hidden = true;
+  });
+
+  initSupabase();
+}
+
+init();
