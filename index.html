@@ -27,8 +27,8 @@
     </header>
 
     <div class="auth-panel" id="authPanel" hidden>
-      <div class="auth-copy"><span class="mini-label">YOUR PRIVATE JOURNAL</span><strong id="authHeading">Sign in with a magic link</strong><p id="authMessage">Your sightings and field photos will stay with your Supabase account.</p></div>
-      <form id="authForm" class="auth-form"><label for="authEmail">Email address</label><div><input id="authEmail" type="email" placeholder="you@example.com" required /><button class="small-button" type="submit">Send link <span>↗</span></button></div></form>
+      <div class="auth-copy"><span class="mini-label">YOUR PRIVATE JOURNAL</span><strong id="authHeading">Sign in with email + password</strong><p id="authMessage">Your sightings and field photos will stay with your Supabase account.</p></div>
+      <form id="authForm" class="auth-form"><div class="auth-fields"><label for="authEmail">Email address<input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" required /></label><label for="authPassword">Password<input id="authPassword" type="password" autocomplete="current-password" placeholder="at least 6 characters" minlength="6" required /></label></div><div class="auth-form-actions"><button class="small-button" id="authSubmit" type="submit">Sign in <span>↗</span></button><button class="auth-mode-toggle" id="authModeToggle" type="button">Need an account? Create one</button></div></form>
       <button class="signout-button" id="signoutButton" type="button" hidden>Sign out</button>
     </div>
 

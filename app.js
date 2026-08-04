@@ -8,6 +8,7 @@ const state = {
   search: "",
   photoFile: null,
   previewDataUrl: "",
+  authMode: "signin",
   lookupTimer: null,
   lookupController: null
 };
@@ -132,10 +133,14 @@ async function loadSightings() {
 function renderAuthPanel() {
   const signedIn = Boolean(state.user);
   const configured = isConfigured();
-  $("#authHeading").textContent = signedIn ? "Your journal is synced" : (configured ? "Sign in with a magic link" : "Connect Supabase first");
-  $("#authMessage").textContent = signedIn ? state.user.email : (configured ? "Your sightings and field photos will stay with your Supabase account." : "Add your project URL and publishable/anon key in supabase-config.js, then reload.");
+  const creatingAccount = state.authMode === "signup";
+  $("#authHeading").textContent = signedIn ? "Your journal is synced" : (configured ? (creatingAccount ? "Create your journal account" : "Sign in with email + password") : "Connect Supabase first");
+  $("#authMessage").textContent = signedIn ? state.user.email : (configured ? (creatingAccount ? "Choose an email and password to keep your sightings private." : "Sign in to see and add your field notes.") : "Add your project URL and publishable/anon key in supabase-config.js, then reload.");
   $("#authForm").hidden = signedIn || !configured;
   $("#signoutButton").hidden = !signedIn;
+  $("#authPassword").autocomplete = creatingAccount ? "new-password" : "current-password";
+  $("#authSubmit").innerHTML = creatingAccount ? "Create account <span>↗</span>" : "Sign in <span>↗</span>";
+  $("#authModeToggle").textContent = creatingAccount ? "Already have an account? Sign in" : "Need an account? Create one";
   $("#authToggle").textContent = signedIn ? "Signed in" : (configured ? "Sign in to sync" : "Set up sync");
 }
 
@@ -341,11 +346,19 @@ function init() {
     event.preventDefault();
     if (!state.client) { showToast("Add Supabase details before signing in"); return; }
     const email = $("#authEmail").value.trim();
-    const { error } = await state.client.auth.signInWithOtp({ email, options: { emailRedirectTo: window.location.href } });
-    if (error) { showToast(error.message); return; }
-    $("#authMessage").textContent = `A sign-in link is on its way to ${email}.`;
-    showToast("Check your email for the sign-in link");
+    const password = $("#authPassword").value;
+    const result = state.authMode === "signup"
+      ? await state.client.auth.signUp({ email, password })
+      : await state.client.auth.signInWithPassword({ email, password });
+    if (result.error) { showToast(result.error.message); return; }
+    if (state.authMode === "signup" && !result.data.session) {
+      $("#authMessage").textContent = "Account created. Check your email to confirm it, then sign in.";
+      showToast("Account created — check your email");
+    } else {
+      showToast("Signed in to your notebook");
+    }
   });
+  $("#authModeToggle").addEventListener("click", () => { state.authMode = state.authMode === "signin" ? "signup" : "signin"; renderAuthPanel(); });
   $("#signoutButton").addEventListener("click", async () => {
     const { error } = await state.client.auth.signOut();
     if (error) showToast(error.message);

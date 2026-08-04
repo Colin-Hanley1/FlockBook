@@ -45,12 +45,14 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .auth-copy strong, .auth-copy p { display: block; }
 .auth-copy strong { margin-top: 5px; font: 500 16px/1 var(--display); }
 .auth-copy p { margin: 5px 0 0; color: var(--soft-ink); font-size: 9px; }
-.auth-form { min-width: 315px; }
-.auth-form > label { display: block; margin-bottom: 5px; color: var(--soft-ink); font-size: 8px; text-transform: uppercase; }
-.auth-form > div { display: flex; }
-.auth-form input { min-width: 190px; flex: 1; border: 1px solid var(--rule); border-right: 0; padding: 8px 9px; outline: 0; background: var(--paper-light); color: var(--ink); font-size: 9px; }
+.auth-form { min-width: 335px; }
+.auth-fields { display: flex; gap: 8px; }
+.auth-fields label { display: grid; gap: 5px; flex: 1; color: var(--soft-ink); font-size: 8px; text-transform: uppercase; }
+.auth-form input { width: 100%; min-width: 0; border: 1px solid var(--rule); padding: 8px 9px; outline: 0; background: var(--paper-light); color: var(--ink); font-size: 9px; text-transform: none; }
+.auth-form-actions { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .small-button { padding: 0 11px; border: 1px solid var(--forest); background: var(--forest); color: var(--paper-light); font-size: 9px; }
 .small-button span { margin-left: 4px; color: var(--yellow); }
+.auth-mode-toggle { padding: 0; border: 0; border-bottom: 1px solid #b7c7af; background: transparent; color: var(--forest); font-size: 8px; }
 .auth-panel .signout-button { margin-left: auto; }
 
 .journal-shell { max-width: 1180px; margin: 0 auto; padding: 68px 30px 80px; display: grid; grid-template-columns: 315px minmax(0, 1fr); gap: 78px; }
@@ -188,6 +190,7 @@ h1 em { color: var(--coral); font-weight: 500; }
   .auth-button { padding: 6px 7px; font-size: 8px; }
   .auth-panel { margin: 15px 17px -4px; display: block; padding: 14px; }
   .auth-form { min-width: 0; margin-top: 15px; }
+  .auth-fields { flex-direction: column; }
   .auth-panel .signout-button { margin: 14px 0 0; }
   .journal-shell { padding: 44px 17px 55px; gap: 45px; }
   h1 { font-size: 64px; }

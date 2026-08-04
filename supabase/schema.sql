@@ -1,5 +1,5 @@
 -- Run this once in Supabase SQL Editor.
--- Auth is email magic-link, and every row/photo belongs to the signed-in user.
+-- Auth is email/password, and every row/photo belongs to the signed-in user.
 
 create extension if not exists pgcrypto;
 
