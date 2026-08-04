@@ -4,7 +4,6 @@ const state = {
   client: null,
   user: null,
   sightings: [],
-  activeFilter: "all",
   sort: "date-desc",
   search: "",
   photoFile: null,
@@ -58,7 +57,7 @@ function normalizeRow(row) {
     scientific: row.scientific_name || "",
     date: row.seen_on,
     location: row.location,
-    type: row.bird_type || "other",
+    family: row.family_name || "",
     note: row.notes || "",
     photoPath: row.photo_path || "",
     image
@@ -82,9 +81,8 @@ function updateStats() {
 function visibleSightings() {
   const query = state.search.trim().toLowerCase();
   const filtered = state.sightings.filter(item => {
-    const filterMatch = state.activeFilter === "all" || item.type === state.activeFilter;
-    const searchText = `${item.species} ${item.scientific} ${item.location} ${item.note}`.toLowerCase();
-    return filterMatch && (!query || searchText.includes(query));
+    const searchText = `${item.species} ${item.scientific} ${item.family} ${item.location} ${item.note}`.toLowerCase();
+    return !query || searchText.includes(query);
   });
   return filtered.sort((first, second) => {
     if (state.sort === "name-asc") return first.species.localeCompare(second.species, undefined, { sensitivity: "base" });
@@ -105,7 +103,7 @@ function renderEntries() {
       : `<div class="entry-photo"><div class="photo-placeholder">no photo</div></div>`;
     return `<article class="entry-card" style="animation-delay:${Math.min(index * 45, 240)}ms">
       <div class="entry-date">${date.day}<span>${date.month}</span></div>
-      <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span><span class="type-tag">${escapeHtml(item.type)}</span></div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
+      <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span>${item.family ? `<span class="family-tag">${escapeHtml(item.family)}</span>` : ""}</div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
       ${photo}
       <button class="delete-entry" data-delete-id="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.species)}">×</button>
     </article>`;
@@ -142,7 +140,7 @@ async function loadSightings() {
   }
 
   setConnection("loading journal");
-  const { data, error } = await state.client.from("sightings").select("id, species, scientific_name, seen_on, location, bird_type, notes, photo_path, created_at").order("seen_on", { ascending: false }).order("created_at", { ascending: false });
+  const { data, error } = await state.client.from("sightings").select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").order("seen_on", { ascending: false }).order("created_at", { ascending: false });
   if (error) {
     setConnection("sync error", "error");
     setEmptyState("Couldn’t open the notebook.", error.message);
@@ -225,13 +223,13 @@ function lookupItem(item) {
   return {
     common: item.preferred_common_name || item.name || "Unnamed taxon",
     scientific: item.name || "",
-    family: family?.name || item.rank || "species",
+    family: family?.name || "",
     sourcePhoto: item.default_photo?.medium_url || ""
   };
 }
 
 function suggestionMarkup(items) {
-  return items.slice(0, 8).map(item => `<button class="suggestion-item" type="button" data-common="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}"><strong>${escapeHtml(item.common)}</strong><small><i>${escapeHtml(item.scientific)}</i> · ${escapeHtml(item.family)}</small></button>`).join("");
+  return items.slice(0, 8).map(item => { const secondary = [item.scientific, item.family].filter(Boolean).join(" · "); return `<button class="suggestion-item" type="button" data-common="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}"><strong>${escapeHtml(item.common)}</strong><small><i>${escapeHtml(secondary)}</i></small></button>`; }).join("");
 }
 
 async function searchWebTaxa(query) {
@@ -249,7 +247,8 @@ async function searchWebTaxa(query) {
 }
 
 function renderLookupResult(item) {
-  $("#lookupResult").innerHTML = `<div class="result-common">${escapeHtml(item.common)}</div><div class="result-scientific">${escapeHtml(item.scientific)}</div><div class="result-detail">${escapeHtml(item.family)} · found online</div><button class="result-action" type="button" data-use-lookup="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}">use this in my entry ↗</button>`;
+  const detail = item.family ? `${item.family} · found online` : "Found online";
+  $("#lookupResult").innerHTML = `<div class="result-common">${escapeHtml(item.common)}</div><div class="result-scientific">${escapeHtml(item.scientific)}</div><div class="result-detail">${escapeHtml(detail)}</div><button class="result-action" type="button" data-use-lookup="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}">Use in form</button>`;
 }
 
 function showLookupState(message, className = "") {
@@ -295,6 +294,7 @@ function scheduleLookup(input, suggestions, onSelect) {
 function fillEntryFromLookup(item) {
   $("#birdName").value = item.common;
   $("#scientificName").value = item.scientific;
+  $("#familyName").value = item.family || "";
   $("#formSuggestions").hidden = true;
   $("#birdName").focus();
 }
@@ -324,7 +324,7 @@ async function handleAdd(event) {
       if (upload.error) throw upload.error;
     }
 
-    const insert = await state.client.from("sightings").insert({ user_id: state.user.id, species, scientific_name: String(data.get("scientificName") || "").trim() || null, seen_on: String(data.get("seenDate")), location: String(data.get("location") || "").trim(), bird_type: String(data.get("birdType")), notes: String(data.get("fieldNote") || "").trim() || null, photo_path: photoPath || null }).select("id, species, scientific_name, seen_on, location, bird_type, notes, photo_path, created_at").single();
+    const insert = await state.client.from("sightings").insert({ user_id: state.user.id, species, scientific_name: String(data.get("scientificName") || "").trim() || null, family_name: String(data.get("familyName") || "").trim() || null, seen_on: String(data.get("seenDate")), location: String(data.get("location") || "").trim(), notes: String(data.get("fieldNote") || "").trim() || null, photo_path: photoPath || null }).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
     if (insert.error) throw insert.error;
     state.sightings.unshift(normalizeRow(insert.data));
     renderEntries();
@@ -392,12 +392,12 @@ function init() {
   $("#lookupInput").addEventListener("input", event => scheduleLookup(event.currentTarget, $("#lookupSuggestions"), renderLookupResult));
   $("#formSuggestions").addEventListener("click", event => {
     const button = event.target.closest("[data-common]");
-    if (button) fillEntryFromLookup({ common: button.dataset.common, scientific: button.dataset.scientific });
+    if (button) fillEntryFromLookup({ common: button.dataset.common, scientific: button.dataset.scientific, family: button.dataset.family });
   });
   $("#birdName").addEventListener("input", event => scheduleLookup(event.currentTarget, $("#formSuggestions"), fillEntryFromLookup));
   $("#lookupResult").addEventListener("click", event => {
     const button = event.target.closest("[data-use-lookup]");
-    if (button) fillEntryFromLookup({ common: button.dataset.useLookup, scientific: button.dataset.scientific });
+    if (button) fillEntryFromLookup({ common: button.dataset.useLookup, scientific: button.dataset.scientific, family: button.dataset.family });
   });
   $("#photoInput").addEventListener("change", event => {
     const file = event.target.files[0];
@@ -411,7 +411,6 @@ function init() {
   $("#sightingForm").addEventListener("submit", handleAdd);
   $("#refreshButton").addEventListener("click", loadSightings);
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
-  $$(".filter-tab").forEach(button => button.addEventListener("click", () => { state.activeFilter = button.dataset.filter; $$(".filter-tab").forEach(tab => tab.classList.toggle("active", tab === button)); renderEntries(); }));
   $("#sortSelect").addEventListener("change", event => { state.sort = event.target.value; renderEntries(); });
   $("#entriesList").addEventListener("click", event => {
     const image = event.target.closest(".entry-image");

@@ -8,13 +8,16 @@ create table if not exists public.sightings (
   user_id uuid not null references auth.users(id) on delete cascade,
   species text not null,
   scientific_name text,
+  family_name text,
   seen_on date not null default current_date,
   location text not null,
-  bird_type text not null default 'other',
   notes text,
   photo_path text,
   created_at timestamptz not null default now()
 );
+
+alter table public.sightings
+  add column if not exists family_name text;
 
 alter table public.sightings enable row level security;
 
