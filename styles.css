@@ -524,3 +524,38 @@ h1 { margin: 28px 0 16px; font-size: 26px; line-height: 1.5; letter-spacing: 0; 
   .site-footer { padding: 15px 16px 22px; }
   .species-alert-card { padding-left: 18px; padding-right: 18px; }
 }
+
+.connection-status.offline i { background: var(--accent); }
+.connection-status.syncing i { background: var(--blue); animation: pixel-blink .8s steps(2, end) infinite; }
+.entry-details { min-width: 0; }
+.entry-species h3 { overflow-wrap: anywhere; }
+.entry-meta { min-width: 0; flex-wrap: wrap; }
+.local-tag { padding: 3px 6px; border: 2px dashed var(--blue-dark); color: var(--blue-dark); background: #fff1ad; font-size: 15px; line-height: 1; }
+.local-tag::before { content: "" !important; margin: 0 !important; }
+img, svg { max-width: 100%; }
+
+@media (max-width: 680px) {
+  html, body { width: 100%; overflow-x: hidden; }
+  .site-header, .auth-panel, .journal-shell, .site-footer { width: 100%; }
+  .auth-panel { width: auto; max-width: calc(100% - 32px); margin-left: 16px; margin-right: 16px; }
+  .journal-shell { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+  .journal-intro, .journal-entries { min-width: 0; width: 100%; }
+  .form-grid, .field, .date-control { min-width: 0; max-width: 100%; }
+  .field input, .field textarea, .field select, .date-control input[type="date"] { min-width: 0; width: 100%; max-width: 100%; }
+  .date-control input[type="date"] { inline-size: 100%; -webkit-appearance: none; appearance: none; padding-right: 36px; }
+  .date-control input[type="date"]::-webkit-calendar-picker-indicator { display: none; }
+  .date-control input[type="date"]::-webkit-date-and-time-value { text-align: left; }
+  .toolbar-actions, .family-filter, .sort-control { min-width: 0; }
+  .family-filter, .sort-control { flex: 1 1 0; }
+  .family-filter select, .sort-control select { width: 100%; max-width: none; }
+  .entry-card { min-width: 0; }
+  .entry-date { align-self: start; }
+  .entry-details, .entry-species { min-width: 0; }
+  .species-alert { padding: 16px; }
+}
+
+@media (max-width: 900px) {
+  .journal-shell { grid-template-columns: minmax(0, 1fr); }
+}
+
+@keyframes pixel-blink { 50% { opacity: .35; } }

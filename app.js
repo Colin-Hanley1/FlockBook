@@ -1,8 +1,11 @@
 const config = window.FLOCKBOOK_CONFIG || {};
+const LOCAL_SIGHTINGS_KEY = "flockbook-local-sightings-v1";
+const PHOTO_OVERRIDES_KEY = "flockbook-photo-overrides-v1";
 
 const state = {
   client: null,
   user: null,
+  offline: false,
   sightings: [],
   speciesFilter: "all",
   familyFilter: "all",
@@ -10,6 +13,7 @@ const state = {
   search: "",
   photoFile: null,
   previewDataUrl: "",
+  photoDataPromise: null,
   authMode: "signin",
   lookupTimer: null,
   lookupController: null
@@ -19,7 +23,9 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 function isConfigured() {
-  return Boolean(config.supabaseUrl && config.supabaseAnonKey && !config.supabaseUrl.includes("YOUR_"));
+  const url = String(config.supabaseUrl || "").trim();
+  const key = String(config.supabaseAnonKey || "").trim();
+  return Boolean(url && key && !url.includes("YOUR_"));
 }
 
 function setConnection(label, status = "") {
@@ -36,6 +42,102 @@ function randomId() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
+function readStoredJson(key, fallback) {
+  try {
+    const value = window.localStorage.getItem(key);
+    return value ? JSON.parse(value) : fallback;
+  } catch (error) {
+    return fallback;
+  }
+}
+
+function writeStoredJson(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function readLocalSightings() {
+  const rows = readStoredJson(LOCAL_SIGHTINGS_KEY, []);
+  return Array.isArray(rows) ? rows.filter(row => row?.id && row?.species) : [];
+}
+
+function writeLocalSightings(rows) {
+  return writeStoredJson(LOCAL_SIGHTINGS_KEY, rows);
+}
+
+function readPhotoOverrides() {
+  const overrides = readStoredJson(PHOTO_OVERRIDES_KEY, {});
+  return overrides && typeof overrides === "object" && !Array.isArray(overrides) ? overrides : {};
+}
+
+function writePhotoOverrides(overrides) {
+  return writeStoredJson(PHOTO_OVERRIDES_KEY, overrides);
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(String(reader.result || "")));
+    reader.addEventListener("error", () => reject(reader.error || new Error("Could not read image")));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function preparePhotoDataUrl(file) {
+  const original = await readFileAsDataUrl(file);
+  if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return original;
+
+  try {
+    const image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.addEventListener("load", () => resolve(element));
+      element.addEventListener("error", reject);
+      element.src = original;
+    });
+    const maxDimension = 1280;
+    const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", .78);
+  } catch (error) {
+    return original;
+  }
+}
+
+async function dataUrlToBlob(dataUrl) {
+  const response = await fetch(dataUrl);
+  return response.blob();
+}
+
+function normalizeLocalRow(row) {
+  return {
+    id: row.id,
+    species: row.species,
+    scientific: row.scientific || "",
+    date: row.date,
+    location: row.location,
+    family: row.family || "",
+    note: row.note || "",
+    photoPath: "",
+    image: row.photoDataUrl || row.image || "",
+    photoDataUrl: row.photoDataUrl || row.image || "",
+    photoName: row.photoName || "offline-photo.jpg",
+    localOnly: true,
+    pendingSync: true,
+    createdAt: row.createdAt || ""
+  };
+}
+
+function localRowsForView() {
+  return readLocalSightings().map(normalizeLocalRow);
+}
+
 function formatDate(dateString) {
   if (!dateString) return "—";
   const [year, month, day] = dateString.split("-").map(Number);
@@ -48,11 +150,12 @@ function monthLabel(dateString) {
   return { month: new Intl.DateTimeFormat("en", { month: "short" }).format(new Date(2024, month - 1, 1)).toUpperCase(), day };
 }
 
-function normalizeRow(row) {
+function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
   let image = "";
   if (row.photo_path && state.client) {
     image = state.client.storage.from(config.storageBucket || "field-photos").getPublicUrl(row.photo_path).data.publicUrl;
   }
+  const override = photoOverrides[row.id];
   return {
     id: row.id,
     species: row.species,
@@ -62,7 +165,12 @@ function normalizeRow(row) {
     family: row.family_name || "",
     note: row.notes || "",
     photoPath: row.photo_path || "",
-    image
+    image: override?.dataUrl || image,
+    photoDataUrl: override?.dataUrl || "",
+    photoName: override?.photoName || "",
+    pendingPhotoSync: Boolean(override),
+    localOnly: false,
+    createdAt: row.created_at || ""
   };
 }
 
@@ -159,12 +267,13 @@ function renderEntries() {
   list.innerHTML = items.map((item, index) => {
     const date = monthLabel(item.date);
     const photoAction = `<button class="photo-action" data-replace-id="${escapeHtml(item.id)}" type="button">${item.image ? "Replace" : "Add photo"}</button>`;
+    const localTag = item.localOnly ? '<span class="local-tag">ON DEVICE</span>' : (item.pendingPhotoSync ? '<span class="local-tag">PHOTO QUEUED</span>' : "");
     const photo = item.image
       ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" />${photoAction}</div>`
       : `<div class="entry-photo"><div class="photo-placeholder">no photo</div>${photoAction}</div>`;
     return `<article class="entry-card" style="animation-delay:${Math.min(index * 45, 240)}ms">
       <div class="entry-date">${date.day}<span>${date.month}</span></div>
-      <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span>${item.family ? `<span class="family-tag">${escapeHtml(item.family)}</span>` : ""}</div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
+      <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span>${item.family ? `<span class="family-tag">${escapeHtml(item.family)}</span>` : ""}${localTag}</div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
       ${photo}
       <button class="delete-entry" data-delete-id="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.species)}">×</button>
     </article>`;
@@ -223,7 +332,30 @@ function closeSpeciesAlert() {
 
 async function replacePhoto(id, file) {
   const item = state.sightings.find(sighting => sighting.id === id);
-  if (!item || !state.client || !state.user || !file) return;
+  if (!item || !file) return;
+
+  if (item.localOnly || !state.client || !state.user || state.offline) {
+    let dataUrl;
+    try {
+      dataUrl = await preparePhotoDataUrl(file);
+    } catch (error) {
+      showToast("Could not save photo on this device");
+      return;
+    }
+    let persisted = true;
+    if (item.localOnly) {
+      const rows = readLocalSightings().map(row => row.id === id ? { ...row, photoDataUrl: dataUrl, photoName: file.name } : row);
+      persisted = writeLocalSightings(rows);
+    } else {
+      const overrides = readPhotoOverrides();
+      overrides[id] = { dataUrl, photoName: file.name };
+      persisted = writePhotoOverrides(overrides);
+    }
+    state.sightings = state.sightings.map(sighting => sighting.id === id ? { ...sighting, image: dataUrl, photoDataUrl: dataUrl, photoName: file.name, pendingPhotoSync: !item.localOnly, localOnly: item.localOnly } : sighting);
+    renderEntries();
+    showToast(persisted ? (item.localOnly ? "Photo saved on this device" : "Photo queued on this device") : "Photo changed for this session only");
+    return;
+  }
 
   const safeFileName = file.name.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
   const newPath = `${state.user.id}/${randomId()}-${safeFileName}`;
@@ -256,10 +388,6 @@ async function replacePhoto(id, file) {
 }
 
 function chooseReplacementPhoto(id) {
-  if (!state.client || !state.user) {
-    showToast(isConfigured() ? "Sign in before replacing a photo" : "Add Supabase details before replacing a photo");
-    return;
-  }
   const input = document.createElement("input");
   input.type = "file";
   input.accept = "image/*";
@@ -277,41 +405,136 @@ function chooseReplacementPhoto(id) {
   input.click();
 }
 
+function localInsertPayload(item, photoPath) {
+  return {
+    user_id: state.user.id,
+    species: item.species,
+    scientific_name: item.scientific || null,
+    family_name: item.family || null,
+    seen_on: item.date,
+    location: item.location,
+    notes: item.note || null,
+    photo_path: photoPath || null
+  };
+}
+
+async function syncLocalSightings() {
+  const rows = readLocalSightings();
+  if (!rows.length || !state.client || !state.user) return { synced: [], error: null };
+
+  const synced = [];
+  const remaining = [];
+  const bucket = state.client.storage.from(config.storageBucket || "field-photos");
+
+  for (const row of rows) {
+    let photoPath = "";
+    try {
+      if (row.photoDataUrl) {
+        const blob = await dataUrlToBlob(row.photoDataUrl);
+        const safeFileName = String(row.photoName || "offline-photo.jpg").toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+        photoPath = `${state.user.id}/${randomId()}-${safeFileName}`;
+        const upload = await bucket.upload(photoPath, blob, { upsert: false, contentType: blob.type || "image/jpeg" });
+        if (upload.error) throw upload.error;
+      }
+
+      const insert = await state.client.from("sightings").insert(localInsertPayload(row, photoPath)).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
+      if (insert.error) throw insert.error;
+      synced.push(normalizeRow(insert.data));
+    } catch (error) {
+      if (photoPath) await bucket.remove([photoPath]);
+      remaining.push(row, ...rows.slice(rows.indexOf(row) + 1));
+      writeLocalSightings(remaining);
+      return { synced, error };
+    }
+  }
+
+  writeLocalSightings(remaining);
+  return { synced, error: null };
+}
+
+async function syncPhotoOverrides() {
+  const overrides = readPhotoOverrides();
+  const ids = Object.keys(overrides);
+  if (!ids.length || !state.client || !state.user) return null;
+
+  const bucket = state.client.storage.from(config.storageBucket || "field-photos");
+  let firstError = null;
+  for (const id of ids) {
+    const item = state.sightings.find(sighting => sighting.id === id && !sighting.localOnly);
+    const override = overrides[id];
+    if (!item || !override?.dataUrl) continue;
+    let photoPath = "";
+    try {
+      const blob = await dataUrlToBlob(override.dataUrl);
+      const safeFileName = String(override.photoName || "offline-photo.jpg").toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+      photoPath = `${state.user.id}/${randomId()}-${safeFileName}`;
+      const upload = await bucket.upload(photoPath, blob, { upsert: false, contentType: blob.type || "image/jpeg" });
+      if (upload.error) throw upload.error;
+      const update = await state.client.from("sightings").update({ photo_path: photoPath }).eq("id", id).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
+      if (update.error) throw update.error;
+      if (item.photoPath) await bucket.remove([item.photoPath]);
+      delete overrides[id];
+      state.sightings = state.sightings.map(sighting => sighting.id === id ? normalizeRow(update.data, overrides) : sighting);
+    } catch (error) {
+      if (photoPath) await bucket.remove([photoPath]);
+      firstError ||= error;
+    }
+  }
+  writePhotoOverrides(overrides);
+  return firstError;
+}
+
 async function loadSightings() {
   if (!state.client || !state.user) {
-    state.sightings = [];
+    state.sightings = localRowsForView();
     state.speciesFilter = "all";
     state.familyFilter = "all";
-    setEmptyState(isConfigured() ? "No sightings yet." : "Connect Supabase first.", isConfigured() ? "Sign in to load or add sightings." : "Add your Supabase details to supabase-config.js to begin.");
+    setConnection(state.sightings.length ? "local journal" : "offline journal", "offline");
+    setEmptyState("No sightings yet.", state.sightings.length ? "Your unsynced sightings are saved on this device." : "Add a sighting now; it will stay here until Supabase is connected.");
     renderEntries();
     return;
   }
 
-  setConnection("loading journal");
+  setConnection("syncing journal", "syncing");
   const { data, error } = await state.client.from("sightings").select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").order("seen_on", { ascending: false }).order("created_at", { ascending: false });
   if (error) {
-    setConnection("sync error", "error");
-    setEmptyState("Couldn’t open the notebook.", error.message);
-    showToast("Could not load your sightings");
+    state.offline = true;
+    state.sightings = localRowsForView();
+    setConnection("offline journal", "offline");
+    setEmptyState("Working offline.", "Your local sightings are safe. Refresh when the service is available.");
+    renderAuthPanel();
+    renderEntries();
+    showToast("Service unavailable — working locally");
     return;
   }
-  state.sightings = (data || []).map(normalizeRow);
+
+  state.offline = false;
+  const photoOverrides = readPhotoOverrides();
+  state.sightings = (data || []).map(row => normalizeRow(row, photoOverrides));
+  const localSync = await syncLocalSightings();
+  state.sightings.push(...localSync.synced);
+  const photoSyncError = await syncPhotoOverrides();
+  state.sightings.push(...localRowsForView());
   setConnection("synced", "ready");
+  renderAuthPanel();
   renderEntries();
+  if (localSync.synced.length) showToast(`${localSync.synced.length} offline ${localSync.synced.length === 1 ? "sighting" : "sightings"} synced`);
+  else if (localSync.error || photoSyncError) showToast("Some local changes are still queued");
 }
 
 function renderAuthPanel() {
   const signedIn = Boolean(state.user);
   const configured = isConfigured();
   const creatingAccount = state.authMode === "signup";
-  $("#authHeading").textContent = signedIn ? "Your journal is synced" : (configured ? (creatingAccount ? "Create your journal account" : "Sign in with email + password") : "Connect Supabase first");
-  $("#authMessage").textContent = signedIn ? state.user.email : (configured ? (creatingAccount ? "Choose an email and password to keep your sightings private." : "Sign in to see and add your field notes.") : "Add your project URL and publishable/anon key in supabase-config.js, then reload.");
-  $("#authForm").hidden = signedIn || !configured;
+  const offlineMessage = "Sightings are being saved on this device until the service is available.";
+  $("#authHeading").textContent = signedIn ? (state.offline ? "Your journal is working offline" : "Your journal is synced") : (configured && !state.offline ? (creatingAccount ? "Create your journal account" : "Sign in with email + password") : "Offline journal");
+  $("#authMessage").textContent = signedIn ? (state.offline ? offlineMessage : state.user.email) : (configured && !state.offline ? (creatingAccount ? "Choose an email and password to keep your sightings private." : "Sign in to sync this journal across devices.") : offlineMessage);
+  $("#authForm").hidden = signedIn || !configured || state.offline;
   $("#signoutButton").hidden = !signedIn;
   $("#authPassword").autocomplete = creatingAccount ? "new-password" : "current-password";
   $("#authSubmit").innerHTML = creatingAccount ? "Create account <span>↗</span>" : "Sign in <span>↗</span>";
   $("#authModeToggle").textContent = creatingAccount ? "Already have an account? Sign in" : "Need an account? Create one";
-  $("#authToggle").textContent = signedIn ? "Signed in" : (configured ? "Sign in to sync" : "Set up sync");
+  $("#authToggle").textContent = signedIn ? (state.offline ? "Offline" : "Signed in") : (configured && !state.offline ? "Sign in to sync" : "Offline journal");
 }
 
 function applySession(session) {
@@ -320,45 +543,88 @@ function applySession(session) {
   if (state.user) {
     setConnection("synced", "ready");
     loadSightings();
-  } else if (isConfigured()) {
-    setConnection("sign in to sync");
-    state.sightings = [];
+  } else {
+    state.offline = false;
+    setConnection(isConfigured() ? "sign in to sync" : "offline journal", isConfigured() ? "" : "offline");
+    state.sightings = localRowsForView();
     state.speciesFilter = "all";
     state.familyFilter = "all";
-    setEmptyState("No sightings yet.", "Sign in to load or add sightings.");
+    setEmptyState("No sightings yet.", state.sightings.length ? "Your unsynced sightings are saved on this device." : "Add a sighting now; it will stay here until Supabase is connected.");
     renderEntries();
   }
 }
 
 async function initSupabase() {
+  state.sightings = localRowsForView();
   renderAuthPanel();
   if (!isConfigured()) {
-    setConnection("add Supabase config", "error");
-    setEmptyState("Connect Supabase first.", "Add your Supabase details to supabase-config.js to begin.");
+    state.offline = true;
+    setConnection("offline journal", "offline");
+    setEmptyState("No sightings yet.", state.sightings.length ? "Your unsynced sightings are saved on this device." : "Add a sighting now; it will stay here until Supabase is connected.");
+    renderAuthPanel();
     renderEntries();
     return;
   }
   if (!window.supabase?.createClient) {
-    setConnection("Supabase library unavailable", "error");
-    setEmptyState("Couldn’t connect to Supabase.", "Check your network connection and try again.");
+    state.offline = true;
+    setConnection("offline journal", "offline");
+    setEmptyState("Working offline.", "The service library is unavailable. Your sightings will stay on this device.");
+    renderAuthPanel();
     renderEntries();
     return;
   }
 
-  state.client = window.supabase.createClient(config.supabaseUrl, config.supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  try {
+    state.client = window.supabase.createClient(String(config.supabaseUrl).trim(), String(config.supabaseAnonKey).trim(), { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  } catch (error) {
+    state.offline = true;
+    setConnection("offline journal", "offline");
+    setEmptyState("Working offline.", "Supabase could not be opened. Your sightings will stay on this device.");
+    renderAuthPanel();
+    renderEntries();
+    return;
+  }
   state.client.auth.onAuthStateChange((_event, session) => { window.setTimeout(() => applySession(session), 0); });
   const { data, error } = await state.client.auth.getSession();
   if (error) {
-    setConnection("auth unavailable", "error");
-    showToast(error.message);
+    state.offline = true;
+    state.sightings = localRowsForView();
+    setConnection("offline journal", "offline");
+    setEmptyState("Working offline.", "Sign-in is unavailable right now. Your sightings will stay on this device.");
+    renderAuthPanel();
+    renderEntries();
+    showToast("Service unavailable — working locally");
     return;
   }
+  state.offline = false;
+  applySession(data.session);
+}
+
+async function retryConnection() {
+  if (!state.offline) {
+    await loadSightings();
+    return;
+  }
+  if (!isConfigured()) {
+    showToast("Supabase is not configured yet");
+    return;
+  }
+  if (!state.client) {
+    await initSupabase();
+    return;
+  }
+  const { data, error } = await state.client.auth.getSession();
+  if (error) {
+    showToast("Service is still unavailable");
+    return;
+  }
+  state.offline = false;
   applySession(data.session);
 }
 
 function openAuthPanel() {
   $("#authPanel").hidden = !$("#authPanel").hidden;
-  if (!$("#authPanel").hidden && !state.user && isConfigured()) $("#authEmail").focus();
+  if (!$("#authPanel").hidden && !state.user && isConfigured() && !state.offline) $("#authEmail").focus();
 }
 
 function showToast(message) {
@@ -450,6 +716,11 @@ function showLookupState(message, className = "") {
   $("#lookupResult").innerHTML = `<span class="${className}">${escapeHtml(message)}</span>`;
 }
 
+function isServiceUnavailableError(error) {
+  const message = String(error?.message || error || "").toLowerCase();
+  return error?.status >= 500 || /failed to fetch|network|offline|timeout|unavailable|cors|load failed/.test(message);
+}
+
 function scheduleLookup(input, suggestions, onSelect) {
   const query = input.value.trim();
   window.clearTimeout(state.lookupTimer);
@@ -496,22 +767,72 @@ function fillEntryFromLookup(item) {
   $("#birdName").focus();
 }
 
+async function saveLocalSighting(data, message = "Saved on this device") {
+  const species = String(data.get("birdName") || "").trim();
+  const speciesKey = species.toLowerCase();
+  const isNewSpecies = !state.sightings.some(item => item.species.trim().toLowerCase() === speciesKey);
+  let photoDataUrl = state.previewDataUrl;
+  if (!photoDataUrl && state.photoDataPromise) {
+    try {
+      photoDataUrl = await state.photoDataPromise;
+    } catch (error) {
+      photoDataUrl = "";
+    }
+  }
+  const local = {
+    id: `local-${randomId()}`,
+    species,
+    scientific: String(data.get("scientificName") || "").trim(),
+    family: String(data.get("familyName") || "").trim(),
+    date: String(data.get("seenDate") || ""),
+    location: String(data.get("location") || "").trim(),
+    note: String(data.get("fieldNote") || "").trim(),
+    photoDataUrl: photoDataUrl || "",
+    photoName: state.photoFile?.name || "offline-photo.jpg",
+    createdAt: new Date().toISOString()
+  };
+  const rows = readLocalSightings();
+  let storedRow = local;
+  let persisted = writeLocalSightings([local, ...rows]);
+  if (!persisted && local.photoDataUrl) {
+    storedRow = { ...local, photoDataUrl: "" };
+    persisted = writeLocalSightings([storedRow, ...rows]);
+  }
+
+  const item = normalizeLocalRow(storedRow);
+  state.sightings.unshift(item);
+  state.speciesFilter = "all";
+  state.familyFilter = "all";
+  renderEntries();
+  resetForm();
+  if (isNewSpecies) showNewSpeciesAlert(item);
+  else showToast(persisted ? message : "Saved for this session only");
+  return { item, persisted };
+}
+
 async function handleAdd(event) {
   event.preventDefault();
-  if (!state.client || !state.user) {
-    showToast(isConfigured() ? "Sign in before saving a sighting" : "Add Supabase details before saving");
-    $("#authPanel").hidden = false;
-    if (isConfigured()) $("#authEmail").focus();
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  const saveButton = form.querySelector(".save-button");
+  if (!state.client || !state.user || state.offline) {
+    saveButton.disabled = true;
+    saveButton.innerHTML = "Saving locally...";
+    try {
+      await saveLocalSighting(data, state.offline ? "Saved locally — it will sync later" : "Saved on this device");
+    } catch (error) {
+      showToast(error.message || "Could not save locally");
+    } finally {
+      saveButton.disabled = false;
+      saveButton.innerHTML = "Save sighting <span>↗</span>";
+    }
     return;
   }
 
-  const form = event.currentTarget;
-  const data = new FormData(form);
   const species = String(data.get("birdName") || "").trim();
   const speciesKey = species.toLowerCase();
   const isNewSpecies = !state.sightings.some(item => item.species.trim().toLowerCase() === speciesKey);
   let photoPath = "";
-  const saveButton = form.querySelector(".save-button");
   saveButton.disabled = true;
   saveButton.innerHTML = "Saving...";
 
@@ -535,7 +856,18 @@ async function handleAdd(event) {
     else showToast(`${species} saved to your notebook`);
   } catch (error) {
     if (photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([photoPath]);
-    showToast(error.message || "Could not save sighting");
+    if (isServiceUnavailableError(error)) {
+      state.offline = true;
+      setConnection("offline journal", "offline");
+      renderAuthPanel();
+      try {
+        await saveLocalSighting(data, "Service unavailable — saved locally");
+      } catch (localError) {
+        showToast(localError.message || "Could not save locally");
+      }
+    } else {
+      showToast(error.message || "Could not save sighting");
+    }
   } finally {
     saveButton.disabled = false;
     saveButton.innerHTML = "Save sighting <span>↗</span>";
@@ -553,11 +885,23 @@ function resetForm() {
   $("#previewImage").removeAttribute("src");
   state.photoFile = null;
   state.previewDataUrl = "";
+  state.photoDataPromise = null;
 }
 
 async function deleteSighting(id) {
   const item = state.sightings.find(sighting => sighting.id === id);
-  if (!item || !state.client || !state.user) return;
+  if (!item) return;
+  if (item.localOnly) {
+    writeLocalSightings(readLocalSightings().filter(row => row.id !== id));
+    state.sightings = state.sightings.filter(sighting => sighting.id !== id);
+    renderEntries();
+    showToast("Local entry removed");
+    return;
+  }
+  if (!state.client || !state.user || state.offline) {
+    showToast("Connect to Supabase before removing a synced entry");
+    return;
+  }
   const { error } = await state.client.from("sightings").delete().eq("id", id);
   if (error) { showToast(error.message); return; }
   if (item.photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([item.photoPath]);
@@ -573,18 +917,27 @@ function init() {
   $("#authToggle").addEventListener("click", openAuthPanel);
   $("#authForm").addEventListener("submit", async event => {
     event.preventDefault();
-    if (!state.client) { showToast("Add Supabase details before signing in"); return; }
+    if (!state.client || state.offline) { showToast("Service unavailable — working locally"); return; }
     const email = $("#authEmail").value.trim();
     const password = $("#authPassword").value;
-    const result = state.authMode === "signup"
-      ? await state.client.auth.signUp({ email, password })
-      : await state.client.auth.signInWithPassword({ email, password });
-    if (result.error) { showToast(result.error.message); return; }
-    if (state.authMode === "signup" && !result.data.session) {
-      $("#authMessage").textContent = "Account created. Check your email to confirm it, then sign in.";
-      showToast("Account created — check your email");
-    } else {
-      showToast("Signed in to your notebook");
+    try {
+      const result = state.authMode === "signup"
+        ? await state.client.auth.signUp({ email, password })
+        : await state.client.auth.signInWithPassword({ email, password });
+      if (result.error) { showToast(result.error.message); return; }
+      if (state.authMode === "signup" && !result.data.session) {
+        $("#authMessage").textContent = "Account created. Check your email to confirm it, then sign in.";
+        showToast("Account created — check your email");
+      } else {
+        showToast("Signed in to your notebook");
+      }
+    } catch (error) {
+      if (isServiceUnavailableError(error)) {
+        state.offline = true;
+        setConnection("offline journal", "offline");
+        renderAuthPanel();
+      }
+      showToast(error.message || "Could not connect to Supabase");
     }
   });
   $("#authModeToggle").addEventListener("click", () => { state.authMode = state.authMode === "signin" ? "signup" : "signin"; renderAuthPanel(); });
@@ -601,16 +954,20 @@ function init() {
     if (button) selectTaxon({ id: button.dataset.id, common: button.dataset.useLookup, scientific: button.dataset.scientific, family: button.dataset.family }, fillEntryFromLookup);
   });
   $("#photoInput").addEventListener("change", event => {
-    const file = event.target.files[0];
+    const file = event.target.files?.[0];
     if (!file) return;
     state.photoFile = file;
-    const reader = new FileReader();
-    reader.addEventListener("load", () => { state.previewDataUrl = reader.result; $("#previewImage").src = state.previewDataUrl; $("#photoPreview").hidden = false; });
-    reader.readAsDataURL(file);
+    state.photoDataPromise = preparePhotoDataUrl(file);
+    state.photoDataPromise.then(dataUrl => {
+      if (state.photoFile !== file) return;
+      state.previewDataUrl = dataUrl;
+      $("#previewImage").src = state.previewDataUrl;
+      $("#photoPreview").hidden = false;
+    }).catch(() => showToast("Could not preview photo"));
   });
-  $("#removePhoto").addEventListener("click", () => { $("#photoInput").value = ""; $("#photoPreview").hidden = true; state.photoFile = null; state.previewDataUrl = ""; });
+  $("#removePhoto").addEventListener("click", () => { $("#photoInput").value = ""; $("#photoPreview").hidden = true; state.photoFile = null; state.previewDataUrl = ""; state.photoDataPromise = null; });
   $("#sightingForm").addEventListener("submit", handleAdd);
-  $("#refreshButton").addEventListener("click", loadSightings);
+  $("#refreshButton").addEventListener("click", retryConnection);
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
   $("#familyFilter").addEventListener("change", event => { state.familyFilter = event.target.value; renderEntries(); });
   $("#sortSelect").addEventListener("change", event => { state.sort = event.target.value; renderEntries(); });
@@ -634,6 +991,12 @@ function init() {
   $("#imageLightbox").addEventListener("click", event => { if (event.target === $("#imageLightbox")) closeLightbox(); });
   $("#closeSpeciesAlert").addEventListener("click", closeSpeciesAlert);
   $("#speciesAlert").addEventListener("click", event => { if (event.target === $("#speciesAlert")) closeSpeciesAlert(); });
+  window.addEventListener("offline", () => {
+    state.offline = true;
+    setConnection("offline journal", "offline");
+    renderAuthPanel();
+  });
+  window.addEventListener("online", retryConnection);
   document.addEventListener("keydown", event => {
     if (event.key !== "Escape") return;
     if (!$("#speciesAlert").hidden) closeSpeciesAlert();
