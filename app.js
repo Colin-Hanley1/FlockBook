@@ -221,6 +221,8 @@ function showToast(message) {
 function lookupItem(item) {
   const family = item.ancestors?.find(ancestor => ancestor.rank === "family");
   return {
+    id: item.id || "",
+    ancestorIds: item.ancestor_ids || [],
     common: item.preferred_common_name || item.name || "Unnamed taxon",
     scientific: item.name || "",
     family: family?.name || "",
@@ -229,7 +231,7 @@ function lookupItem(item) {
 }
 
 function suggestionMarkup(items) {
-  return items.slice(0, 8).map(item => { const secondary = [item.scientific, item.family].filter(Boolean).join(" · "); return `<button class="suggestion-item" type="button" data-common="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}"><strong>${escapeHtml(item.common)}</strong><small><i>${escapeHtml(secondary)}</i></small></button>`; }).join("");
+  return items.slice(0, 8).map(item => { const secondary = [item.scientific, item.family].filter(Boolean).join(" · "); return `<button class="suggestion-item" type="button" data-id="${escapeHtml(item.id)}" data-common="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}"><strong>${escapeHtml(item.common)}</strong><small><i>${escapeHtml(secondary)}</i></small></button>`; }).join("");
 }
 
 async function searchWebTaxa(query) {
@@ -246,9 +248,52 @@ async function searchWebTaxa(query) {
   return (payload.results || []).map(lookupItem).filter(item => item.scientific);
 }
 
+function taxonFromPayload(payload) {
+  if (Array.isArray(payload?.results)) return payload.results[0] || null;
+  return payload?.taxon || payload || null;
+}
+
+function familyFromAncestors(ancestors = []) {
+  return ancestors.find(ancestor => ancestor.rank === "family" || ancestor.rank_level === 30)?.name || "";
+}
+
+async function enrichTaxon(item) {
+  if (item.family || !item.id) return item;
+  const base = (config.lookupEndpoint || "https://api.inaturalist.org/v1/taxa").replace(/\/$/, "");
+  try {
+    const detailResponse = await fetch(`${base}/${encodeURIComponent(item.id)}`, { headers: { Accept: "application/json" } });
+    if (!detailResponse.ok) return item;
+    const detail = taxonFromPayload(await detailResponse.json());
+    let family = familyFromAncestors(detail?.ancestors);
+
+    if (!family) {
+      const rawAncestorIds = detail?.ancestor_ids || item.ancestorIds || [];
+      const ancestorIds = Array.isArray(rawAncestorIds) ? rawAncestorIds : String(rawAncestorIds).split(",").filter(Boolean);
+      if (ancestorIds.length) {
+        const ancestorsResponse = await fetch(`${base}/${ancestorIds.join(",")}`, { headers: { Accept: "application/json" } });
+        if (ancestorsResponse.ok) {
+          const ancestorsPayload = await ancestorsResponse.json();
+          const ancestors = Array.isArray(ancestorsPayload?.results) ? ancestorsPayload.results : [];
+          family = familyFromAncestors(ancestors);
+        }
+      }
+    }
+    return { ...item, family };
+  } catch (error) {
+    return item;
+  }
+}
+
+function selectTaxon(item, onSelect) {
+  onSelect(item);
+  enrichTaxon(item).then(enriched => {
+    if (enriched.family && enriched.family !== item.family) onSelect(enriched);
+  });
+}
+
 function renderLookupResult(item) {
-  const detail = item.family ? `${item.family} · found online` : "Found online";
-  $("#lookupResult").innerHTML = `<div class="result-common">${escapeHtml(item.common)}</div><div class="result-scientific">${escapeHtml(item.scientific)}</div><div class="result-detail">${escapeHtml(detail)}</div><button class="result-action" type="button" data-use-lookup="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}">Use in form</button>`;
+  const detail = item.family ? `${item.family} · found online` : "Family not returned";
+  $("#lookupResult").innerHTML = `<div class="result-common">${escapeHtml(item.common)}</div><div class="result-scientific">${escapeHtml(item.scientific)}</div><div class="result-detail">${escapeHtml(detail)}</div><button class="result-action" type="button" data-use-lookup="${escapeHtml(item.common)}" data-scientific="${escapeHtml(item.scientific)}" data-family="${escapeHtml(item.family)}" data-id="${escapeHtml(item.id)}">Use in form</button>`;
 }
 
 function showLookupState(message, className = "") {
@@ -277,9 +322,9 @@ function scheduleLookup(input, suggestions, onSelect) {
       suggestions.onclick = event => {
         const button = event.target.closest("[data-common]");
         if (!button) return;
-        const item = { common: button.dataset.common, scientific: button.dataset.scientific, family: button.dataset.family };
-        onSelect(item);
         suggestions.hidden = true;
+        const item = { id: button.dataset.id, common: button.dataset.common, scientific: button.dataset.scientific, family: button.dataset.family };
+        selectTaxon(item, onSelect);
       };
     } catch (error) {
       if (error.name === "AbortError") return;
@@ -390,14 +435,10 @@ function init() {
   });
 
   $("#lookupInput").addEventListener("input", event => scheduleLookup(event.currentTarget, $("#lookupSuggestions"), renderLookupResult));
-  $("#formSuggestions").addEventListener("click", event => {
-    const button = event.target.closest("[data-common]");
-    if (button) fillEntryFromLookup({ common: button.dataset.common, scientific: button.dataset.scientific, family: button.dataset.family });
-  });
   $("#birdName").addEventListener("input", event => scheduleLookup(event.currentTarget, $("#formSuggestions"), fillEntryFromLookup));
   $("#lookupResult").addEventListener("click", event => {
     const button = event.target.closest("[data-use-lookup]");
-    if (button) fillEntryFromLookup({ common: button.dataset.useLookup, scientific: button.dataset.scientific, family: button.dataset.family });
+    if (button) selectTaxon({ id: button.dataset.id, common: button.dataset.useLookup, scientific: button.dataset.scientific, family: button.dataset.family }, fillEntryFromLookup);
   });
   $("#photoInput").addEventListener("change", event => {
     const file = event.target.files[0];
