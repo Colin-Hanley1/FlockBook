@@ -340,6 +340,8 @@ function fillEntryFromLookup(item) {
   $("#birdName").value = item.common;
   $("#scientificName").value = item.scientific;
   $("#familyName").value = item.family || "";
+  $("#familyName").placeholder = item.family ? "Family" : "Family not returned";
+  $("#familyName").title = item.family ? `Family returned by iNaturalist: ${item.family}` : "iNaturalist did not return a family for this taxon.";
   $("#formSuggestions").hidden = true;
   $("#birdName").focus();
 }
@@ -389,6 +391,8 @@ function resetForm() {
   const today = new Date();
   $("#seenDate").value = today.toISOString().slice(0, 10);
   $("#formDateLabel").textContent = formatDate($("#seenDate").value).toUpperCase();
+  $("#familyName").placeholder = "Filled from lookup";
+  $("#familyName").title = "Family is filled from the iNaturalist lookup when available.";
   $("#photoPreview").hidden = true;
   $("#previewImage").removeAttribute("src");
   state.photoFile = null;
