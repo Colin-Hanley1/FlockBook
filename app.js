@@ -4,6 +4,7 @@ const state = {
   client: null,
   user: null,
   sightings: [],
+  familyFilter: "all",
   sort: "date-desc",
   search: "",
   photoFile: null,
@@ -81,8 +82,10 @@ function updateStats() {
 function visibleSightings() {
   const query = state.search.trim().toLowerCase();
   const filtered = state.sightings.filter(item => {
+    const itemFamily = item.family?.trim() || "__none__";
     const searchText = `${item.species} ${item.scientific} ${item.family} ${item.location} ${item.note}`.toLowerCase();
-    return !query || searchText.includes(query);
+    const familyMatch = state.familyFilter === "all" || itemFamily === state.familyFilter;
+    return familyMatch && (!query || searchText.includes(query));
   });
   return filtered.sort((first, second) => {
     if (state.sort === "name-asc") return first.species.localeCompare(second.species, undefined, { sensitivity: "base" });
@@ -94,6 +97,7 @@ function visibleSightings() {
 function renderEntries() {
   const list = $("#entriesList");
   const empty = $("#entriesEmpty");
+  renderFamilyFilter();
   const items = visibleSightings();
 
   list.innerHTML = items.map((item, index) => {
@@ -115,6 +119,16 @@ function renderEntries() {
 
   empty.hidden = items.length > 0;
   updateStats();
+}
+
+function renderFamilyFilter() {
+  const select = $("#familyFilter");
+  const families = [...new Set(state.sightings.map(item => item.family?.trim()).filter(Boolean))].sort((first, second) => first.localeCompare(second));
+  const options = ['<option value="all">All families</option>', ...families.map(family => `<option value="${escapeHtml(family)}">${escapeHtml(family)}</option>`), ...(state.sightings.some(item => !item.family?.trim()) ? ['<option value="__none__">No family</option>'] : [])];
+  select.innerHTML = options.join("");
+  const validFilters = new Set(["all", ...families, ...(state.sightings.some(item => !item.family?.trim()) ? ["__none__"] : [])]);
+  if (!validFilters.has(state.familyFilter)) state.familyFilter = "all";
+  select.value = state.familyFilter;
 }
 
 function openLightbox(image) {
@@ -456,6 +470,7 @@ function init() {
   $("#sightingForm").addEventListener("submit", handleAdd);
   $("#refreshButton").addEventListener("click", loadSightings);
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
+  $("#familyFilter").addEventListener("change", event => { state.familyFilter = event.target.value; renderEntries(); });
   $("#sortSelect").addEventListener("change", event => { state.sort = event.target.value; renderEntries(); });
   $("#entriesList").addEventListener("click", event => {
     const image = event.target.closest(".entry-image");
