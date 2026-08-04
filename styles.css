@@ -102,12 +102,13 @@ h1 { margin: 27px 0 11px; color: var(--blue-dark); font-size: 52px; line-height:
 .form-heading { display: flex; align-items: start; justify-content: space-between; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .form-heading h3 { margin: 5px 0 0; color: var(--blue-dark); font-size: 18px; }
 .form-date { color: var(--muted); font: 10px var(--mono); }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 11px; padding-top: 15px; }
-.field { position: relative; display: grid; gap: 5px; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px 11px; padding-top: 15px; min-width: 0; }
+.field { position: relative; display: grid; gap: 5px; min-width: 0; }
 .field-wide { grid-column: 1 / -1; }
 .field > span, .photo-field > span:not(.upload-mark) { color: var(--muted); font: 10px var(--mono); }
 .field b, .required-note b { color: #bd4f42; }
-.field input, .field textarea, .field select { width: 100%; padding: 8px 9px; border: 1px solid var(--line); border-radius: 3px; outline: 0; background: rgba(255,255,255,.75); color: var(--ink); font-size: 12px; }
+.field input, .field textarea, .field select { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 8px 9px; border: 1px solid var(--line); border-radius: 3px; outline: 0; background: rgba(255,255,255,.75); color: var(--ink); font-size: 12px; }
+.field input[type="date"] { display: block; min-width: 0; max-width: 100%; }
 .field textarea { min-height: 55px; resize: vertical; line-height: 1.4; }
 .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--blue); box-shadow: 0 0 0 2px var(--blue-pale); }
 .bird-input { position: relative; }
