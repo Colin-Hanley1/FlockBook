@@ -61,6 +61,12 @@
           <div class="form-footer"><span class="required-note"><b>*</b> required</span><button class="save-button" type="submit">Save sighting</button></div>
         </form>
 
+        <section class="species-section" aria-labelledby="speciesTitle">
+          <div class="species-heading"><div><div class="block-label">COLLECTION</div><h2 id="speciesTitle">Species <span id="speciesCollectionCount">0</span></h2></div><button class="clear-species-button" id="clearSpeciesFilter" type="button" hidden>Show all</button></div>
+          <div class="species-grid" id="speciesGrid"></div>
+          <p class="species-empty" id="speciesEmpty">No species recorded.</p>
+        </section>
+
         <div class="entries-toolbar"><label class="entries-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="listSearch" type="search" placeholder="Search sightings" /></label><div class="toolbar-actions"><label class="family-filter" for="familyFilter"><span>Family</span><select id="familyFilter"><option value="all">All families</option></select></label><label class="sort-control" for="sortSelect"><span>Sort</span><select id="sortSelect"><option value="date-desc">Newest</option><option value="date-asc">Oldest</option><option value="name-asc">A–Z</option></select></label></div></div>
         <div class="entries-list" id="entriesList"></div>
         <div class="entries-empty" id="entriesEmpty"><h3>No sightings yet.</h3><p>Sign in to load or add sightings.</p></div>
@@ -72,6 +78,15 @@
     <div class="image-lightbox" id="imageLightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lightboxCaption">
       <button class="lightbox-close" id="closeLightbox" type="button" aria-label="Close image">Close</button>
       <figure><img id="lightboxImage" alt="" /><figcaption id="lightboxCaption"></figcaption></figure>
+    </div>
+    <div class="species-alert" id="speciesAlert" hidden role="dialog" aria-modal="true" aria-labelledby="speciesAlertTitle">
+      <div class="species-alert-card">
+        <div class="new-species-badge">NEW SPECIES</div>
+        <h2 id="speciesAlertTitle"></h2>
+        <p id="speciesAlertMessage">First sighting recorded.</p>
+        <div class="species-alert-count"><strong id="speciesAlertCount">0</strong><span>species in collection</span></div>
+        <button class="save-button" id="closeSpeciesAlert" type="button">Continue</button>
+      </div>
     </div>
 
     <script src="supabase-config.js"></script>

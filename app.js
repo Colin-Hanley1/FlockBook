@@ -4,6 +4,7 @@ const state = {
   client: null,
   user: null,
   sightings: [],
+  speciesFilter: "all",
   familyFilter: "all",
   sort: "date-desc",
   search: "",
@@ -82,10 +83,12 @@ function updateStats() {
 function visibleSightings() {
   const query = state.search.trim().toLowerCase();
   const filtered = state.sightings.filter(item => {
+    const itemSpecies = item.species.trim().toLowerCase();
     const itemFamily = item.family?.trim() || "__none__";
     const searchText = `${item.species} ${item.scientific} ${item.family} ${item.location} ${item.note}`.toLowerCase();
+    const speciesMatch = state.speciesFilter === "all" || itemSpecies === state.speciesFilter;
     const familyMatch = state.familyFilter === "all" || itemFamily === state.familyFilter;
-    return familyMatch && (!query || searchText.includes(query));
+    return speciesMatch && familyMatch && (!query || searchText.includes(query));
   });
   return filtered.sort((first, second) => {
     if (state.sort === "name-asc") return first.species.localeCompare(second.species, undefined, { sensitivity: "base" });
@@ -94,17 +97,71 @@ function visibleSightings() {
   });
 }
 
+function speciesGroups() {
+  const groups = new Map();
+  state.sightings.forEach(item => {
+    const key = item.species.trim().toLowerCase();
+    const group = groups.get(key) || {
+      key,
+      species: item.species,
+      scientific: item.scientific,
+      family: item.family,
+      count: 0,
+      image: "",
+      latestDate: item.date,
+      firstDate: item.date
+    };
+    group.count += 1;
+    if (!group.scientific && item.scientific) group.scientific = item.scientific;
+    if (!group.family && item.family) group.family = item.family;
+    if (!group.image && item.image) group.image = item.image;
+    if ((item.date || "") > (group.latestDate || "")) group.latestDate = item.date;
+    if ((item.date || "") < (group.firstDate || "")) group.firstDate = item.date;
+    groups.set(key, group);
+  });
+  return [...groups.values()].sort((first, second) => first.species.localeCompare(second.species, undefined, { sensitivity: "base" }));
+}
+
+function renderSpeciesIndex() {
+  const grid = $("#speciesGrid");
+  const empty = $("#speciesEmpty");
+  const groups = speciesGroups();
+  const validFilters = new Set(["all", ...groups.map(group => group.key)]);
+  if (!validFilters.has(state.speciesFilter)) state.speciesFilter = "all";
+
+  grid.innerHTML = groups.map(group => {
+    const photo = group.image
+      ? `<img class="species-image" src="${escapeHtml(group.image)}" alt="" loading="lazy" />`
+      : `<div class="photo-placeholder">no photo</div>`;
+    const countLabel = `${group.count} ${group.count === 1 ? "sighting" : "sightings"}`;
+    return `<button class="species-card${state.speciesFilter === group.key ? " active" : ""}" type="button" data-species-key="${escapeHtml(group.key)}" aria-pressed="${state.speciesFilter === group.key}">
+      <span class="species-card-photo">${photo}</span>
+      <span class="species-card-info"><strong>${escapeHtml(group.species)}</strong>${group.scientific ? `<em>${escapeHtml(group.scientific)}</em>` : ""}<span>${countLabel}</span></span>
+    </button>`;
+  }).join("");
+
+  $$(".species-image", grid).forEach(image => image.addEventListener("error", () => {
+    image.closest(".species-card-photo").innerHTML = '<div class="photo-placeholder">no photo</div>';
+  }, { once: true }));
+
+  empty.hidden = groups.length > 0;
+  $("#speciesCollectionCount").textContent = groups.length;
+  $("#clearSpeciesFilter").hidden = state.speciesFilter === "all";
+}
+
 function renderEntries() {
   const list = $("#entriesList");
   const empty = $("#entriesEmpty");
+  renderSpeciesIndex();
   renderFamilyFilter();
   const items = visibleSightings();
 
   list.innerHTML = items.map((item, index) => {
     const date = monthLabel(item.date);
+    const photoAction = `<button class="photo-action" data-replace-id="${escapeHtml(item.id)}" type="button">${item.image ? "Replace" : "Add photo"}</button>`;
     const photo = item.image
-      ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" /></div>`
-      : `<div class="entry-photo"><div class="photo-placeholder">no photo</div></div>`;
+      ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" />${photoAction}</div>`
+      : `<div class="entry-photo"><div class="photo-placeholder">no photo</div>${photoAction}</div>`;
     return `<article class="entry-card" style="animation-delay:${Math.min(index * 45, 240)}ms">
       <div class="entry-date">${date.day}<span>${date.month}</span></div>
       <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span>${item.family ? `<span class="family-tag">${escapeHtml(item.family)}</span>` : ""}</div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
@@ -114,7 +171,10 @@ function renderEntries() {
   }).join("");
 
   $$(".entry-image", list).forEach(image => image.addEventListener("error", () => {
-    image.closest(".entry-photo").innerHTML = '<div class="photo-placeholder">no photo</div>';
+    const placeholder = document.createElement("div");
+    placeholder.className = "photo-placeholder";
+    placeholder.textContent = "no photo";
+    image.replaceWith(placeholder);
   }, { once: true }));
 
   empty.hidden = items.length > 0;
@@ -145,9 +205,83 @@ function closeLightbox() {
   document.body.style.overflow = "";
 }
 
+function showNewSpeciesAlert(item) {
+  $("#speciesAlertTitle").textContent = item.species;
+  $("#speciesAlertMessage").textContent = item.scientific
+    ? `${item.scientific}${item.family ? ` · ${item.family}` : ""}`
+    : "First sighting recorded.";
+  $("#speciesAlertCount").textContent = new Set(state.sightings.map(sighting => sighting.species.trim().toLowerCase())).size;
+  $("#speciesAlert").hidden = false;
+  document.body.style.overflow = "hidden";
+  $("#closeSpeciesAlert").focus();
+}
+
+function closeSpeciesAlert() {
+  $("#speciesAlert").hidden = true;
+  document.body.style.overflow = "";
+}
+
+async function replacePhoto(id, file) {
+  const item = state.sightings.find(sighting => sighting.id === id);
+  if (!item || !state.client || !state.user || !file) return;
+
+  const safeFileName = file.name.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+  const newPath = `${state.user.id}/${randomId()}-${safeFileName}`;
+  showToast("Uploading new photo...");
+
+  try {
+    const bucket = state.client.storage.from(config.storageBucket || "field-photos");
+    const upload = await bucket.upload(newPath, file, { upsert: false, contentType: file.type || "image/jpeg" });
+    if (upload.error) throw upload.error;
+
+    const update = await state.client.from("sightings").update({ photo_path: newPath }).eq("id", id).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
+    if (update.error) throw update.error;
+
+    const updatedItem = normalizeRow(update.data);
+    state.sightings = state.sightings.map(sighting => sighting.id === id ? updatedItem : sighting);
+    renderEntries();
+    let cleanupError = null;
+    if (item.photoPath) {
+      try {
+        cleanupError = (await bucket.remove([item.photoPath]))?.error || null;
+      } catch (cleanupFailure) {
+        cleanupError = cleanupFailure;
+      }
+    }
+    showToast(cleanupError ? "Photo updated; old file could not be removed" : "Photo updated");
+  } catch (error) {
+    await state.client.storage.from(config.storageBucket || "field-photos").remove([newPath]);
+    showToast(error.message || "Could not update photo");
+  }
+}
+
+function chooseReplacementPhoto(id) {
+  if (!state.client || !state.user) {
+    showToast(isConfigured() ? "Sign in before replacing a photo" : "Add Supabase details before replacing a photo");
+    return;
+  }
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.style.position = "fixed";
+  input.style.left = "-10000px";
+  input.style.width = "1px";
+  input.style.height = "1px";
+  input.style.opacity = "0";
+  input.addEventListener("change", () => {
+    const file = input.files?.[0];
+    input.remove();
+    if (file) replacePhoto(id, file);
+  }, { once: true });
+  document.body.append(input);
+  input.click();
+}
+
 async function loadSightings() {
   if (!state.client || !state.user) {
     state.sightings = [];
+    state.speciesFilter = "all";
+    state.familyFilter = "all";
     setEmptyState(isConfigured() ? "No sightings yet." : "Connect Supabase first.", isConfigured() ? "Sign in to load or add sightings." : "Add your Supabase details to supabase-config.js to begin.");
     renderEntries();
     return;
@@ -189,6 +323,8 @@ function applySession(session) {
   } else if (isConfigured()) {
     setConnection("sign in to sync");
     state.sightings = [];
+    state.speciesFilter = "all";
+    state.familyFilter = "all";
     setEmptyState("No sightings yet.", "Sign in to load or add sightings.");
     renderEntries();
   }
@@ -372,6 +508,8 @@ async function handleAdd(event) {
   const form = event.currentTarget;
   const data = new FormData(form);
   const species = String(data.get("birdName") || "").trim();
+  const speciesKey = species.toLowerCase();
+  const isNewSpecies = !state.sightings.some(item => item.species.trim().toLowerCase() === speciesKey);
   let photoPath = "";
   const saveButton = form.querySelector(".save-button");
   saveButton.disabled = true;
@@ -387,10 +525,14 @@ async function handleAdd(event) {
 
     const insert = await state.client.from("sightings").insert({ user_id: state.user.id, species, scientific_name: String(data.get("scientificName") || "").trim() || null, family_name: String(data.get("familyName") || "").trim() || null, seen_on: String(data.get("seenDate")), location: String(data.get("location") || "").trim(), notes: String(data.get("fieldNote") || "").trim() || null, photo_path: photoPath || null }).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
     if (insert.error) throw insert.error;
-    state.sightings.unshift(normalizeRow(insert.data));
+    const savedItem = normalizeRow(insert.data);
+    state.sightings.unshift(savedItem);
+    state.speciesFilter = "all";
+    state.familyFilter = "all";
     renderEntries();
     resetForm();
-    showToast(`${species} saved to your notebook`);
+    if (isNewSpecies) showNewSpeciesAlert(savedItem);
+    else showToast(`${species} saved to your notebook`);
   } catch (error) {
     if (photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([photoPath]);
     showToast(error.message || "Could not save sighting");
@@ -472,7 +614,17 @@ function init() {
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
   $("#familyFilter").addEventListener("change", event => { state.familyFilter = event.target.value; renderEntries(); });
   $("#sortSelect").addEventListener("change", event => { state.sort = event.target.value; renderEntries(); });
+  $("#speciesGrid").addEventListener("click", event => {
+    const card = event.target.closest("[data-species-key]");
+    if (!card) return;
+    state.speciesFilter = card.dataset.speciesKey;
+    renderEntries();
+    $("#entriesTitle").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  $("#clearSpeciesFilter").addEventListener("click", () => { state.speciesFilter = "all"; renderEntries(); });
   $("#entriesList").addEventListener("click", event => {
+    const replaceButton = event.target.closest("[data-replace-id]");
+    if (replaceButton) { chooseReplacementPhoto(replaceButton.dataset.replaceId); return; }
     const image = event.target.closest(".entry-image");
     if (image) { openLightbox(image); return; }
     const button = event.target.closest("[data-delete-id]");
@@ -480,7 +632,13 @@ function init() {
   });
   $("#closeLightbox").addEventListener("click", closeLightbox);
   $("#imageLightbox").addEventListener("click", event => { if (event.target === $("#imageLightbox")) closeLightbox(); });
-  document.addEventListener("keydown", event => { if (event.key === "Escape" && !$("#imageLightbox").hidden) closeLightbox(); });
+  $("#closeSpeciesAlert").addEventListener("click", closeSpeciesAlert);
+  $("#speciesAlert").addEventListener("click", event => { if (event.target === $("#speciesAlert")) closeSpeciesAlert(); });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape") return;
+    if (!$("#speciesAlert").hidden) closeSpeciesAlert();
+    else if (!$("#imageLightbox").hidden) closeLightbox();
+  });
   document.addEventListener("click", event => {
     if (!event.target.closest(".lookup-block")) $("#lookupSuggestions").hidden = true;
     if (!event.target.closest(".bird-input")) $("#formSuggestions").hidden = true;
