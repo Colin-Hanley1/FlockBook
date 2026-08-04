@@ -65,9 +65,11 @@
         </form>
 
         <section class="species-section" aria-labelledby="speciesTitle">
-          <div class="species-heading"><div><div class="block-label">COLLECTION</div><h2 id="speciesTitle">Species <span id="speciesCollectionCount">0</span></h2></div><button class="clear-species-button" id="clearSpeciesFilter" type="button" hidden>Show all</button></div>
-          <div class="species-grid" id="speciesGrid"></div>
-          <p class="species-empty" id="speciesEmpty">No species recorded.</p>
+          <div class="species-heading"><div><div class="block-label">COLLECTION</div><h2 id="speciesTitle">Species <span id="speciesCollectionCount">0</span></h2></div><div class="species-heading-actions"><button class="clear-species-button" id="clearSpeciesFilter" type="button" hidden>Show all</button><button class="species-toggle" id="speciesToggle" type="button" aria-expanded="false" aria-controls="speciesCollectionBody">Show species</button></div></div>
+          <div class="species-collection-body" id="speciesCollectionBody" hidden>
+            <div class="species-grid" id="speciesGrid"></div>
+            <p class="species-empty" id="speciesEmpty">No species recorded.</p>
+          </div>
         </section>
 
         <div class="entries-toolbar"><label class="entries-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="listSearch" type="search" placeholder="Search sightings" /></label><div class="toolbar-actions"><label class="family-filter" for="familyFilter"><span>Family</span><select id="familyFilter"><option value="all">All families</option></select></label><label class="sort-control" for="sortSelect"><span>Sort</span><select id="sortSelect"><option value="date-desc">Newest</option><option value="date-asc">Oldest</option><option value="name-asc">A–Z</option></select></label></div></div>

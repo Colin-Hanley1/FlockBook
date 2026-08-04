@@ -7,6 +7,7 @@ const state = {
   user: null,
   offline: false,
   sightings: [],
+  speciesExpanded: false,
   speciesFilter: "all",
   familyFilter: "all",
   sort: "date-desc",
@@ -254,6 +255,11 @@ function renderSpeciesIndex() {
 
   empty.hidden = groups.length > 0;
   $("#speciesCollectionCount").textContent = groups.length;
+  const collectionBody = $("#speciesCollectionBody");
+  const speciesToggle = $("#speciesToggle");
+  collectionBody.hidden = !state.speciesExpanded;
+  speciesToggle.setAttribute("aria-expanded", String(state.speciesExpanded));
+  speciesToggle.textContent = state.speciesExpanded ? "Hide species" : "Show species";
   $("#clearSpeciesFilter").hidden = state.speciesFilter === "all";
 }
 
@@ -979,6 +985,7 @@ function init() {
     $("#entriesTitle").scrollIntoView({ behavior: "smooth", block: "start" });
   });
   $("#clearSpeciesFilter").addEventListener("click", () => { state.speciesFilter = "all"; renderEntries(); });
+  $("#speciesToggle").addEventListener("click", () => { state.speciesExpanded = !state.speciesExpanded; renderEntries(); });
   $("#entriesList").addEventListener("click", event => {
     const replaceButton = event.target.closest("[data-replace-id]");
     if (replaceButton) { chooseReplacementPhoto(replaceButton.dataset.replaceId); return; }
