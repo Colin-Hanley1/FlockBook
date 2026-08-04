@@ -6,6 +6,8 @@ const state = {
   client: null,
   user: null,
   offline: false,
+  shareToken: new URLSearchParams(window.location.search).get("share")?.trim() || "",
+  sharedView: Boolean(new URLSearchParams(window.location.search).get("share")?.trim()),
   sightings: [],
   speciesExpanded: false,
   speciesFilter: "all",
@@ -272,7 +274,7 @@ function renderEntries() {
 
   list.innerHTML = items.map((item, index) => {
     const date = monthLabel(item.date);
-    const photoAction = `<button class="photo-action" data-replace-id="${escapeHtml(item.id)}" type="button">${item.image ? "Replace" : "Add photo"}</button>`;
+    const photoAction = state.sharedView ? "" : `<button class="photo-action" data-replace-id="${escapeHtml(item.id)}" type="button">${item.image ? "Replace" : "Add photo"}</button>`;
     const localTag = item.localOnly ? '<span class="local-tag">ON DEVICE</span>' : (item.pendingPhotoSync ? '<span class="local-tag">PHOTO QUEUED</span>' : "");
     const photo = item.image
       ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" />${photoAction}</div>`
@@ -281,7 +283,7 @@ function renderEntries() {
       <div class="entry-date">${date.day}<span>${date.month}</span></div>
       <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span>${item.family ? `<span class="family-tag">${escapeHtml(item.family)}</span>` : ""}${localTag}</div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
       ${photo}
-      <button class="delete-entry" data-delete-id="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.species)}">×</button>
+      ${state.sharedView ? "" : `<button class="delete-entry" data-delete-id="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.species)}">×</button>`}
     </article>`;
   }).join("");
 
@@ -396,6 +398,7 @@ async function replacePhoto(id, file) {
 }
 
 function chooseReplacementPhoto(id) {
+  if (state.sharedView) return;
   const input = document.createElement("input");
   input.type = "file";
   input.accept = "image/*";
@@ -411,6 +414,89 @@ function chooseReplacementPhoto(id) {
   }, { once: true });
   document.body.append(input);
   input.click();
+}
+
+function configureSharedView() {
+  if (!state.sharedView) return;
+  document.body.classList.add("shared-view");
+  $("#journalTitle").textContent = "Shared life list";
+  $(".intro-copy").textContent = "A read-only bird collection.";
+  $("#entriesTitle").firstChild.nodeValue = "Sightings ";
+  $("#authPanel").hidden = true;
+  $("#authToggle").hidden = true;
+  $("#shareButton").hidden = true;
+  $("#sightingForm").hidden = true;
+  $(".lookup-block").hidden = true;
+}
+
+async function loadSharedSightings() {
+  if (!state.client) {
+    setConnection("shared list unavailable", "error");
+    setEmptyState("Shared list unavailable.", "This collection needs a connection to load.");
+    renderEntries();
+    return;
+  }
+  setConnection("loading shared list", "syncing");
+  const { data, error } = await state.client.rpc("get_shared_sightings", { p_share_token: state.shareToken });
+  if (error) {
+    setConnection("shared list unavailable", "error");
+    setEmptyState("Couldn’t open this shared list.", "The link may be invalid, revoked, or temporarily unavailable.");
+    renderEntries();
+    return;
+  }
+  state.sightings = (data || []).map(row => normalizeRow(row));
+  setConnection("shared list", "ready");
+  setEmptyState("No sightings yet.", "This shared collection has no sightings yet.");
+  renderEntries();
+}
+
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (error) {
+    // Use the text-area fallback below.
+  }
+  const input = document.createElement("textarea");
+  input.value = text;
+  input.style.position = "fixed";
+  input.style.left = "-10000px";
+  document.body.append(input);
+  input.select();
+  const copied = document.execCommand("copy");
+  input.remove();
+  return copied;
+}
+
+async function createShareLink() {
+  if (!state.client || !state.user || state.offline || state.sharedView) return;
+  let { data, error } = await state.client.from("collection_shares").select("share_token").eq("user_id", state.user.id).maybeSingle();
+  if (error) {
+    showToast(error.message || "Could not open sharing");
+    return;
+  }
+  if (!data) {
+    const created = await state.client.from("collection_shares").insert({ user_id: state.user.id }).select("share_token").single();
+    data = created.data;
+    error = created.error;
+    if (error?.code === "23505") {
+      const existing = await state.client.from("collection_shares").select("share_token").eq("user_id", state.user.id).maybeSingle();
+      data = existing.data;
+      error = existing.error;
+    }
+  }
+  if (error || !data?.share_token) {
+    showToast(error?.message || "Could not create share link");
+    return;
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set("share", data.share_token);
+  url.hash = "";
+  const copied = await copyText(url.toString());
+  if (copied) showToast("Read-only share link copied");
+  else window.prompt("Copy this read-only collection link", url.toString());
 }
 
 function localInsertPayload(item, photoPath) {
@@ -531,6 +617,12 @@ async function loadSightings() {
 }
 
 function renderAuthPanel() {
+  if (state.sharedView) {
+    $("#authPanel").hidden = true;
+    $("#authToggle").hidden = true;
+    $("#shareButton").hidden = true;
+    return;
+  }
   const signedIn = Boolean(state.user);
   const configured = isConfigured();
   const creatingAccount = state.authMode === "signup";
@@ -543,6 +635,8 @@ function renderAuthPanel() {
   $("#authSubmit").innerHTML = creatingAccount ? "Create account <span>↗</span>" : "Sign in <span>↗</span>";
   $("#authModeToggle").textContent = creatingAccount ? "Already have an account? Sign in" : "Need an account? Create one";
   $("#authToggle").textContent = signedIn ? (state.offline ? "Offline" : "Signed in") : (configured && !state.offline ? "Sign in to sync" : "Offline journal");
+  $("#authToggle").hidden = false;
+  $("#shareButton").hidden = !(signedIn && !state.offline);
 }
 
 function applySession(session) {
@@ -563,6 +657,34 @@ function applySession(session) {
 }
 
 async function initSupabase() {
+  if (state.sharedView) {
+    configureSharedView();
+    state.sightings = [];
+    renderAuthPanel();
+    if (!isConfigured()) {
+      setConnection("shared list unavailable", "error");
+      setEmptyState("Shared list unavailable.", "This collection needs Supabase to load.");
+      renderEntries();
+      return;
+    }
+    if (!window.supabase?.createClient) {
+      setConnection("shared list unavailable", "error");
+      setEmptyState("Shared list unavailable.", "The service library is unavailable right now.");
+      renderEntries();
+      return;
+    }
+    try {
+      state.client = window.supabase.createClient(String(config.supabaseUrl).trim(), String(config.supabaseAnonKey).trim(), { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } });
+    } catch (error) {
+      setConnection("shared list unavailable", "error");
+      setEmptyState("Shared list unavailable.", "Supabase could not be opened.");
+      renderEntries();
+      return;
+    }
+    await loadSharedSightings();
+    return;
+  }
+
   state.sightings = localRowsForView();
   renderAuthPanel();
   if (!isConfigured()) {
@@ -609,6 +731,10 @@ async function initSupabase() {
 }
 
 async function retryConnection() {
+  if (state.sharedView) {
+    await loadSharedSightings();
+    return;
+  }
   if (!state.offline) {
     await loadSightings();
     return;
@@ -821,6 +947,7 @@ async function saveLocalSighting(data, message = "Saved on this device") {
 
 async function handleAdd(event) {
   event.preventDefault();
+  if (state.sharedView) return;
   const form = event.currentTarget;
   const data = new FormData(form);
   const saveButton = form.querySelector(".save-button");
@@ -898,6 +1025,7 @@ function resetForm() {
 }
 
 async function deleteSighting(id) {
+  if (state.sharedView) return;
   const item = state.sightings.find(sighting => sighting.id === id);
   if (!item) return;
   if (item.localOnly) {
@@ -920,10 +1048,12 @@ async function deleteSighting(id) {
 }
 
 function init() {
+  configureSharedView();
   resetForm();
   renderEntries();
 
   $("#authToggle").addEventListener("click", openAuthPanel);
+  $("#shareButton").addEventListener("click", createShareLink);
   $("#authForm").addEventListener("submit", async event => {
     event.preventDefault();
     if (!state.client || state.offline) { showToast("Service unavailable — working locally"); return; }

@@ -18,4 +18,6 @@ The browser client uses Supabase Auth for email/password sign-in, the `sightings
 
 The journal works offline. New sightings and selected photos are stored in browser `localStorage`, labeled `ON DEVICE`, and automatically uploaded when a signed-in Supabase session becomes available. The Refresh control retries the connection and sync. Local photo data is compressed before storage when the browser supports canvas.
 
+Signed-in users can use `Share` to copy a read-only collection link. Public visitors do not need an account and can browse, filter, sort, and enlarge photos, but the shared view has no add, replace, or delete controls. Run the updated [`supabase/schema.sql`](supabase/schema.sql) once to create the share-token table and public read-only RPC.
+
 Scientific-name lookup calls the iNaturalist taxa API. There is intentionally no embedded fallback catalog: if the web service is unavailable, the lookup reports that state and the scientific-name field can be left blank.

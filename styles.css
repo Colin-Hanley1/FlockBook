@@ -506,7 +506,7 @@ h1 { margin: 28px 0 16px; font-size: 26px; line-height: 1.5; letter-spacing: 0; 
   .brand strong { font-size: 11px; }
   .brand small { font-size: 15px; }
   .header-actions { gap: 8px; }
-  .auth-button { padding: 8px 9px; font-size: 7px; }
+  .share-button, .auth-button { padding: 8px 8px; font-size: 6px; }
   .auth-panel { margin: 16px 16px 0; padding: 13px; }
   .journal-shell { padding: 30px 16px 52px; gap: 32px; }
   .journal-intro, .journal-entries { padding: 13px; box-shadow: 4px 4px 0 rgba(16,45,73,.2); }
@@ -534,6 +534,9 @@ h1 { margin: 28px 0 16px; font-size: 26px; line-height: 1.5; letter-spacing: 0; 
 
 .connection-status.offline i { background: var(--accent); }
 .connection-status.syncing i { background: var(--blue); animation: pixel-blink .8s steps(2, end) infinite; }
+.share-button { padding: 10px 12px; border: 3px solid var(--ink); background: var(--blue); color: #fff; box-shadow: 3px 3px 0 var(--ink); font: 8px/1.5 var(--display); text-transform: uppercase; }
+.share-button:hover { background: var(--blue-dark); }
+.shared-view .entry-form, .shared-view .lookup-block { display: none; }
 .entry-details { min-width: 0; }
 .entry-species h3 { overflow-wrap: anywhere; }
 .entry-meta { min-width: 0; flex-wrap: wrap; }

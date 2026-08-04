@@ -42,6 +42,55 @@ create policy "Users can delete their own sightings"
   on public.sightings for delete to authenticated
   using ((select auth.uid()) = user_id);
 
+-- A share token identifies a collection without exposing the owner's user id.
+-- The public client can only read through the security-definer RPC below.
+create table if not exists public.collection_shares (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  share_token uuid not null default gen_random_uuid() unique,
+  created_at timestamptz not null default now()
+);
+
+alter table public.collection_shares enable row level security;
+grant select, insert on table public.collection_shares to authenticated;
+revoke all on table public.collection_shares from anon;
+
+drop policy if exists "Users can view their own collection share" on public.collection_shares;
+create policy "Users can view their own collection share"
+  on public.collection_shares for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can create their own collection share" on public.collection_shares;
+create policy "Users can create their own collection share"
+  on public.collection_shares for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+
+create or replace function public.get_shared_sightings(p_share_token uuid)
+returns table (
+  id uuid,
+  species text,
+  scientific_name text,
+  family_name text,
+  seen_on date,
+  location text,
+  notes text,
+  photo_path text,
+  created_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select s.id, s.species, s.scientific_name, s.family_name, s.seen_on, s.location, s.notes, s.photo_path, s.created_at
+  from public.sightings as s
+  join public.collection_shares as c on c.user_id = s.user_id
+  where c.share_token = p_share_token
+  order by s.seen_on desc, s.created_at desc;
+$$;
+
+revoke all on function public.get_shared_sightings(uuid) from public;
+grant execute on function public.get_shared_sightings(uuid) to anon, authenticated;
+
 insert into storage.buckets (id, name, public)
 values ('field-photos', 'field-photos', true)
 on conflict (id) do nothing;
