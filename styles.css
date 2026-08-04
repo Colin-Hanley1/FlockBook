@@ -137,9 +137,12 @@ h1 { margin: 27px 0 11px; color: var(--blue-dark); font-size: 52px; line-height:
 
 .entries-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; }
 .entries-search { width: 220px; height: 30px; border-color: var(--line); }
+.toolbar-actions { display: flex; align-items: center; gap: 18px; }
 .filter-tabs { display: flex; gap: 13px; }
 .filter-tab { padding: 0 0 3px; border: 0; border-bottom: 1px solid transparent; background: transparent; color: var(--muted); font: 11px var(--mono); }
 .filter-tab.active, .filter-tab:hover { color: var(--blue-dark); border-color: var(--blue); }
+.sort-control { display: flex; align-items: center; gap: 6px; color: var(--muted); font: 10px var(--mono); }
+.sort-control select { padding: 3px 20px 3px 5px; border: 1px solid var(--line); border-radius: 3px; color: var(--blue-dark); background: rgba(255,255,255,.72); font: 10px var(--mono); }
 .entries-list { display: grid; }
 .entry-card { position: relative; min-height: 102px; display: grid; grid-template-columns: 50px minmax(0, 1fr) 120px; gap: 17px; align-items: center; padding: 14px 0; border-top: 1px solid var(--line); animation: entry-in .25s both; }
 .entry-card:last-child { border-bottom: 1px solid var(--line); }
@@ -209,7 +212,7 @@ h1 { margin: 27px 0 11px; color: var(--blue-dark); font-size: 52px; line-height:
   .entries-heading h2 { font-size: 22px; }
   .entries-toolbar { display: block; }
   .entries-search { width: 100%; }
-  .filter-tabs { margin-top: 12px; }
+  .toolbar-actions { justify-content: space-between; margin-top: 12px; }
   .entry-card { grid-template-columns: 40px minmax(0, 1fr); gap: 12px; }
   .entry-photo { grid-column: 2; width: 100%; height: 105px; margin-top: 3px; }
   .entry-date { font-size: 20px; }

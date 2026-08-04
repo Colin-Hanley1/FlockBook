@@ -5,6 +5,7 @@ const state = {
   user: null,
   sightings: [],
   activeFilter: "all",
+  sort: "date-desc",
   search: "",
   photoFile: null,
   previewDataUrl: "",
@@ -80,10 +81,15 @@ function updateStats() {
 
 function visibleSightings() {
   const query = state.search.trim().toLowerCase();
-  return state.sightings.filter(item => {
+  const filtered = state.sightings.filter(item => {
     const filterMatch = state.activeFilter === "all" || item.type === state.activeFilter;
     const searchText = `${item.species} ${item.scientific} ${item.location} ${item.note}`.toLowerCase();
     return filterMatch && (!query || searchText.includes(query));
+  });
+  return filtered.sort((first, second) => {
+    if (state.sort === "name-asc") return first.species.localeCompare(second.species, undefined, { sensitivity: "base" });
+    const dateCompare = (first.date || "").localeCompare(second.date || "");
+    return state.sort === "date-asc" ? dateCompare : -dateCompare;
   });
 }
 
@@ -406,6 +412,7 @@ function init() {
   $("#refreshButton").addEventListener("click", loadSightings);
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
   $$(".filter-tab").forEach(button => button.addEventListener("click", () => { state.activeFilter = button.dataset.filter; $$(".filter-tab").forEach(tab => tab.classList.toggle("active", tab === button)); renderEntries(); }));
+  $("#sortSelect").addEventListener("change", event => { state.sort = event.target.value; renderEntries(); });
   $("#entriesList").addEventListener("click", event => {
     const image = event.target.closest(".entry-image");
     if (image) { openLightbox(image); return; }
