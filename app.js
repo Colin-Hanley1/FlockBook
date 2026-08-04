@@ -321,6 +321,8 @@ function closeLightbox() {
 }
 
 function showNewSpeciesAlert(item) {
+  clearTimeout(showToast.timeout);
+  $("#toast").classList.remove("visible");
   $("#speciesAlertTitle").textContent = item.species;
   $("#speciesAlertMessage").textContent = item.scientific
     ? `${item.scientific}${item.family ? ` · ${item.family}` : ""}`
@@ -634,6 +636,7 @@ function openAuthPanel() {
 }
 
 function showToast(message) {
+  if (!$("#speciesAlert").hidden) return;
   $("#toastMessage").textContent = message;
   $("#toast").classList.add("visible");
   clearTimeout(showToast.timeout);
