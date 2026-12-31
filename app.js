@@ -5,6 +5,17 @@ const LEGACY_LOCAL_SIGHTINGS_KEY = "flockbook-local-sightings-v1";
 const LEGACY_PHOTO_OVERRIDES_KEY = "flockbook-photo-overrides-v1";
 const ANONYMOUS_SCOPE = "anonymous";
 const NETWORK_TIMEOUT_MS = 10000;
+const JOURNAL_TIMEOUT_MS = 30000;
+const JOURNAL_PAGE_SIZE = 200;
+const PHOTO_THUMB_MAX_DIMENSION = 480;
+const PHOTO_THUMB_QUALITY = .68;
+const PHOTO_URL_CACHE_MS = 45 * 60 * 1000;
+const PHOTO_BATCH_SIZE = 12;
+const PHOTO_BATCH_CONCURRENCY = 2;
+const PHOTO_IMAGE_TIMEOUT_MS = 15000;
+const FAVORITE_SPECIES_KEY = "flockbook-favorite-species-v1";
+const THEME_KEY = "flockbook-theme-v1";
+const MAX_FAVORITE_SPECIES = 4;
 const SIGHTING_SELECT = "id, client_id, species, scientific_name, family_name, seen_on, location, notes, photo_path, share_photo_path, created_at";
 
 const state = {
@@ -22,6 +33,9 @@ const state = {
   firstOnly: false,
   sort: "date-desc",
   search: "",
+  favoriteSpecies: [],
+  profilePickerOpen: false,
+  profileReturnFocus: null,
   photoFile: null,
   previewDataUrl: "",
   photoDataPromise: null,
@@ -31,14 +45,56 @@ const state = {
   loadPromise: null,
   loadUserId: "",
   backgroundSyncPromise: null,
+  photoUrlCache: new Map(),
+  photoLoadPromises: new Map(),
+  photoLoadQueue: [],
+  photoLoadQueued: new Set(),
+  photoLoadActive: 0,
+  photoObserver: null,
+  photoPreloadPromises: new Map(),
+  photoPreloadObserver: null,
+  journalBackgroundPromise: null,
+  journalBackgroundUserId: "",
   anonymousImportOffered: false,
   modalReturnFocus: null,
+  lightboxRequestId: 0,
   lookupTimer: null,
   lookupController: null
 };
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+function readTheme() {
+  try {
+    return localStorage.getItem(THEME_KEY) === "purple" ? "purple" : "blue";
+  } catch {
+    return "blue";
+  }
+}
+
+function applyTheme(theme = readTheme()) {
+  const activeTheme = theme === "purple" ? "purple" : "blue";
+  const purple = activeTheme === "purple";
+  document.body.classList.toggle("purple-theme", purple);
+  const toggle = $("#themeToggle");
+  if (toggle) {
+    toggle.textContent = purple ? "Blue mode" : "Dark mode";
+    toggle.setAttribute("aria-pressed", String(purple));
+    toggle.setAttribute("aria-label", purple ? "Switch to blue mode" : "Switch to purple dark mode");
+  }
+  $("meta[name='theme-color']")?.setAttribute("content", purple ? "#171827" : "#b9e3f4");
+}
+
+function toggleTheme() {
+  const nextTheme = document.body.classList.contains("purple-theme") ? "blue" : "purple";
+  try {
+    localStorage.setItem(THEME_KEY, nextTheme);
+  } catch {
+    // The theme still changes for the current visit if storage is unavailable.
+  }
+  applyTheme(nextTheme);
+}
 
 function isConfigured() {
   const url = String(config.supabaseUrl || "").trim();
@@ -150,6 +206,15 @@ function writePhotoOverrides(overrides, scope = storageScope()) {
   return writeStoredJson(scopedStorageKey(PHOTO_OVERRIDES_KEY, scope), overrides);
 }
 
+function readFavoriteSpecies(scope = storageScope()) {
+  const favorites = readStoredJson(scopedStorageKey(FAVORITE_SPECIES_KEY, scope), []);
+  return Array.isArray(favorites) ? favorites.filter(value => typeof value === "string").slice(0, MAX_FAVORITE_SPECIES) : [];
+}
+
+function writeFavoriteSpecies(favorites, scope = storageScope()) {
+  return writeStoredJson(scopedStorageKey(FAVORITE_SPECIES_KEY, scope), favorites.slice(0, MAX_FAVORITE_SPECIES));
+}
+
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -159,32 +224,49 @@ function readFileAsDataUrl(file) {
   });
 }
 
-async function preparePhotoDataUrl(file) {
-  const original = await readFileAsDataUrl(file);
-  if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return original;
-
+async function resizePhotoDataUrl(dataUrl, maxDimension = 1280, quality = .78) {
   try {
     const image = await new Promise((resolve, reject) => {
       const element = new Image();
       element.addEventListener("load", () => resolve(element));
       element.addEventListener("error", reject);
-      element.src = original;
+      element.src = dataUrl;
     });
-    const maxDimension = 1280;
     const scale = Math.min(1, maxDimension / Math.max(image.naturalWidth, image.naturalHeight));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
     canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
     canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/jpeg", .78);
+    return canvas.toDataURL("image/jpeg", quality);
   } catch (error) {
-    return original;
+    return dataUrl;
   }
+}
+
+async function preparePhotoDataUrl(file, maxDimension = 1280, quality = .78) {
+  const original = await readFileAsDataUrl(file);
+  if (!String(file.type || "").startsWith("image/") || file.type === "image/svg+xml") return original;
+  return resizePhotoDataUrl(original, maxDimension, quality);
 }
 
 async function dataUrlToBlob(dataUrl) {
   const response = await fetch(dataUrl);
   return response.blob();
+}
+
+async function photoUploadPayload(file, preparedDataPromise = null, maxDimension = 1280, quality = .78) {
+  try {
+    const dataUrl = preparedDataPromise ? await preparedDataPromise : await preparePhotoDataUrl(file, maxDimension, quality);
+    if (dataUrl) return await dataUrlToBlob(dataUrl);
+  } catch (error) {
+    // Keep the original file as a safe upload fallback.
+  }
+  return file;
+}
+
+async function thumbnailUploadPayloadFromDataUrl(dataUrl) {
+  const thumbnail = await resizePhotoDataUrl(dataUrl, PHOTO_THUMB_MAX_DIMENSION, PHOTO_THUMB_QUALITY);
+  return dataUrlToBlob(thumbnail);
 }
 
 function normalizeLocalRow(row) {
@@ -199,8 +281,12 @@ function normalizeLocalRow(row) {
     note: row.note || "",
     photoPath: "",
     image: row.photoDataUrl || row.image || "",
+    fullImage: row.photoDataUrl || row.image || "",
     photoDataUrl: row.photoDataUrl || row.image || "",
     photoName: row.photoName || "offline-photo.jpg",
+    photoLoading: false,
+    photoError: false,
+    photoRetryCount: 0,
     localOnly: true,
     pendingSync: true,
     createdAt: row.createdAt || ""
@@ -263,9 +349,13 @@ async function normalizeRow(row, photoOverrides = readPhotoOverrides(), options 
     photoPath: row.photo_path || "",
     sharePhotoPath: row.share_photo_path || "",
     image,
+    fullImage: image,
+    photoLoading: Boolean(options.deferRemotePhotos && row.photo_path && !override?.dataUrl),
     photoDataUrl: override?.dataUrl || "",
     photoName: override?.photoName || "",
     pendingPhotoSync: Boolean(override),
+    photoError: false,
+    photoRetryCount: 0,
     localOnly: false,
     createdAt: row.created_at || ""
   };
@@ -275,22 +365,333 @@ async function normalizeRows(rows, photoOverrides = readPhotoOverrides(), option
   return Promise.all((rows || []).map(row => normalizeRow(row, photoOverrides, options)));
 }
 
-async function hydrateRemotePhotos(userId, photoOverrides = readPhotoOverrides()) {
-  if (!state.client || !state.user || state.user.id !== userId) return;
-  const items = state.sightings.filter(item => !item.localOnly && item.photoPath && !item.image);
-  const hydrated = await mapWithConcurrency(items, 4, async item => ({
-    id: item.id,
-    image: await photoUrlForRow({ id: item.id, photo_path: item.photoPath }, photoOverrides)
-  }));
+function photoPlaceholderMarkup(loading = false, error = false, retryId = "") {
+  if (loading) return '<div class="photo-placeholder photo-loading" role="status" aria-label="Loading photo"></div>';
+  if (error) {
+    const retryAttributes = retryId
+      ? ' data-photo-retry-id="' + escapeHtml(retryId) + '" role="button" tabindex="0" aria-label="Retry photo"'
+      : ' role="status"';
+    return '<span class="photo-placeholder photo-error"' + retryAttributes + '><span>photo unavailable</span><span class="photo-retry-label">retry</span></span>';
+  }
+  return '<div class="photo-placeholder">no photo</div>';
+}
+
+function setRenderedPhoto(container, imageUrl, alt = "", speciesCard = false, sightingId = "") {
+  if (!container || !imageUrl || container.querySelector("img")) return;
+  const image = document.createElement("img");
+  image.className = `${speciesCard ? "species-image" : "entry-image"} photo-image-pending`;
+  image.alt = alt;
+  image.loading = speciesCard ? "lazy" : "eager";
+  image.decoding = "async";
+  if (sightingId) image.dataset.sightingId = sightingId;
+  if (!speciesCard) {
+    image.tabIndex = 0;
+    image.setAttribute("role", "button");
+    image.setAttribute("aria-label", `Enlarge photo of ${alt}`);
+    image.dataset.sightingId = sightingId;
+  }
+  const placeholder = container.querySelector(".photo-placeholder") || document.createElement("div");
+  placeholder.className = "photo-placeholder photo-loading";
+  placeholder.textContent = "";
+  placeholder.setAttribute("role", "status");
+  placeholder.setAttribute("aria-label", "Loading photo");
+  if (!placeholder.parentElement) container.append(placeholder);
+  container.prepend(image);
+  image.src = imageUrl;
+  watchRenderedImage(image, container);
+}
+
+function watchRenderedImage(image, container) {
+  const settle = () => {
+    image.classList.remove("photo-image-pending");
+    container?.querySelector(".photo-placeholder.photo-loading")?.remove();
+  };
+  const fail = () => {
+    const sightingId = image.dataset.sightingId || container?.dataset.photoEntryId || "";
+    image.remove();
+    if (sightingId) markPhotoLoadError(sightingId);
+    else setRenderedPhotoPlaceholder(container, false, true);
+  };
+  image.addEventListener("load", settle, { once: true });
+  image.addEventListener("error", fail, { once: true });
+  if (image.complete) {
+    if (image.naturalWidth) settle();
+    else fail();
+  }
+}
+
+function loadImageUrl(url) {
+  return new Promise(resolve => {
+    if (!url) {
+      resolve(false);
+      return;
+    }
+    const image = new Image();
+    let timer = window.setTimeout(() => finish(false), PHOTO_IMAGE_TIMEOUT_MS);
+    const finish = loaded => {
+      window.clearTimeout(timer);
+      image.onload = null;
+      image.onerror = null;
+      resolve(loaded);
+    };
+    image.onload = () => finish(true);
+    image.onerror = () => finish(false);
+    image.decoding = "async";
+    image.src = url;
+  });
+}
+
+function setRenderedPhotoPlaceholder(container, loading = false, error = false, retryId = "") {
+  if (!container || container.querySelector("img")) return;
+  const placeholder = container.querySelector(".photo-placeholder") || document.createElement("div");
+  placeholder.className = "photo-placeholder" + (loading ? " photo-loading" : "") + (error ? " photo-error" : "");
+  placeholder.innerHTML = loading
+    ? ""
+    : error
+      ? '<span>photo unavailable</span><span class="photo-retry-label">retry</span>'
+      : "no photo";
+  delete placeholder.dataset.photoRetryId;
+  if (loading) {
+    placeholder.setAttribute("role", "status");
+    placeholder.setAttribute("aria-label", "Loading photo");
+    placeholder.removeAttribute("tabindex");
+  } else if (error && retryId) {
+    placeholder.dataset.photoRetryId = retryId;
+    placeholder.setAttribute("role", "button");
+    placeholder.setAttribute("tabindex", "0");
+    placeholder.setAttribute("aria-label", "Retry photo");
+  } else {
+    placeholder.removeAttribute("role");
+    placeholder.removeAttribute("aria-label");
+    placeholder.removeAttribute("tabindex");
+  }
+  if (!placeholder.parentElement) container.prepend(placeholder);
+}
+
+function markPhotoLoadError(id) {
+  const current = state.sightings.find(sighting => sighting.id === id);
+  if (!current?.photoPath) return;
+  const failed = {
+    ...current,
+    image: "",
+    fullImage: "",
+    photoLoading: false,
+    photoError: true,
+    photoRetryCount: (current.photoRetryCount || 0) + 1
+  };
+  state.sightings = state.sightings.map(sighting => sighting.id === id ? failed : sighting);
+  updateRenderedPhoto(failed, "", false, true);
+}
+
+function updateRenderedPhoto(item, imageUrl, loading = false, error = false) {
+  const speciesKey = item.species.trim().toLowerCase();
+  const speciesCard = $$(".species-card", $("#speciesGrid")).find(card => card.dataset.speciesKey === speciesKey);
+  const speciesPhoto = speciesCard?.querySelector(".species-card-photo");
+  if (imageUrl) setRenderedPhoto(speciesPhoto, imageUrl, "", true, item.id);
+  else setRenderedPhotoPlaceholder(speciesPhoto, loading, error, item.id);
+
+  const profileCard = $$(".profile-page-favorite-card", $("#profileFavoriteGrid")).find(card => card.dataset.profileSpeciesKey === item.species.trim().toLowerCase());
+  const profilePhoto = profileCard?.querySelector(".profile-page-favorite-photo");
+  if (imageUrl) setRenderedPhoto(profilePhoto, imageUrl, "", true, item.id);
+  else setRenderedPhotoPlaceholder(profilePhoto, loading, error, item.id);
+
+  const pickerCard = $$(".profile-picker-card", $("#profilePickerGrid")).find(card => card.dataset.profilePinKey === item.species.trim().toLowerCase());
+  const pickerPhoto = pickerCard?.querySelector(".profile-picker-photo");
+  if (imageUrl) setRenderedPhoto(pickerPhoto, imageUrl, "", true, item.id);
+  else setRenderedPhotoPlaceholder(pickerPhoto, loading, error, item.id);
+}
+
+function cachedPhotoRecord(path) {
+  const cached = state.photoUrlCache.get(path);
+  if (!cached || cached.expiresAt <= Date.now()) {
+    state.photoUrlCache.delete(path);
+    return null;
+  }
+  return cached;
+}
+
+async function signedPhotoUrl(path) {
+  if (!path || !state.client) return "";
+  const cached = cachedPhotoRecord(path);
+  if (cached) return cached.url || "";
+  try {
+    const result = await withTimeout(
+      state.client.storage.from(config.storageBucket || "field-photos").createSignedUrl(path, 60 * 60),
+      NETWORK_TIMEOUT_MS,
+      "Photo request timed out"
+    );
+    const url = result.error ? "" : (result.data?.signedUrl || "");
+    state.photoUrlCache.set(path, { url, expiresAt: Date.now() + (url ? PHOTO_URL_CACHE_MS : 30 * 1000) });
+    return url;
+  } catch (error) {
+    state.photoUrlCache.set(path, { url: "", expiresAt: Date.now() + 30 * 1000 });
+    return "";
+  }
+}
+
+async function signedPhotoUrls(paths) {
+  const urls = new Map();
+  const missing = [];
+  [...new Set(paths.filter(Boolean))].forEach(path => {
+    const cached = cachedPhotoRecord(path);
+    if (cached) {
+      if (cached.url) urls.set(path, cached.url);
+    } else {
+      missing.push(path);
+    }
+  });
+  if (!missing.length || !state.client) return urls;
+
+  const bucket = state.client.storage.from(config.storageBucket || "field-photos");
+  if (typeof bucket.createSignedUrls !== "function") {
+    await mapWithConcurrency(missing, 4, async path => {
+      const url = await signedPhotoUrl(path);
+      if (url) urls.set(path, url);
+    });
+    return urls;
+  }
+
+  try {
+    const result = await withTimeout(
+      bucket.createSignedUrls(missing, 60 * 60),
+      NETWORK_TIMEOUT_MS,
+      "Photo requests timed out"
+    );
+    if (result.error) throw result.error;
+    const returned = new Map((result.data || []).map(value => [value.path, value.signedUrl || ""]));
+    missing.forEach(path => {
+      const url = returned.get(path) || "";
+      state.photoUrlCache.set(path, { url, expiresAt: Date.now() + (url ? PHOTO_URL_CACHE_MS : 30 * 1000) });
+      if (url) urls.set(path, url);
+    });
+  } catch (error) {
+    await mapWithConcurrency(missing, 4, async path => {
+      const url = await signedPhotoUrl(path);
+      if (url) urls.set(path, url);
+    });
+  }
+  return urls;
+}
+
+async function resolveRemotePhoto(item, thumbnailUrl = "", originalUrl = "") {
+  if (thumbnailUrl && await loadImageUrl(thumbnailUrl)) {
+    return { image: thumbnailUrl, fullImage: originalUrl };
+  }
+
+  const fallbackUrl = originalUrl || await signedPhotoUrl(item.photoPath);
+  if (fallbackUrl && await loadImageUrl(fallbackUrl)) {
+    return { image: fallbackUrl, fullImage: fallbackUrl };
+  }
+  return { image: "", fullImage: "" };
+}
+
+async function loadPhotoBatch(ids) {
+  if (!state.user || !state.client) return;
+  const userId = state.user.id;
+  const items = ids.map(id => state.sightings.find(sighting => sighting.id === id)).filter(item => item?.photoPath && !item.localOnly && item.photoLoading);
+  if (!items.length) return;
+  const thumbnailPaths = items.map(item => thumbnailPathFor(item.photoPath));
+  const thumbnailUrls = await signedPhotoUrls(thumbnailPaths);
+  const originalItems = items.filter(item => !thumbnailUrls.has(thumbnailPathFor(item.photoPath)));
+  const originalUrls = await signedPhotoUrls(originalItems.map(item => item.photoPath));
   if (state.user?.id !== userId) return;
-  const images = new Map(hydrated.filter(item => item.image).map(item => [item.id, item.image]));
-  if (!images.size) return;
-  state.sightings = state.sightings.map(item => images.has(item.id) ? { ...item, image: images.get(item.id) } : item);
-  renderEntries();
+
+  const resolvedItems = await Promise.all(items.map(async item => ({
+    item,
+    resolved: await resolveRemotePhoto(
+      item,
+      thumbnailUrls.get(thumbnailPathFor(item.photoPath)) || "",
+      originalUrls.get(item.photoPath) || ""
+    )
+  })));
+  if (state.user?.id !== userId) return;
+
+  resolvedItems.forEach(({ item, resolved }) => {
+    const current = state.sightings.find(sighting => sighting.id === item.id);
+    if (!current || current.photoPath !== item.photoPath) return;
+    if (!resolved.image) {
+      const failed = { ...current, photoLoading: false, photoError: true, photoRetryCount: (current.photoRetryCount || 0) + 1 };
+      state.sightings = state.sightings.map(sighting => sighting.id === item.id ? failed : sighting);
+      updateRenderedPhoto(failed, "", false, true);
+      return;
+    }
+    const updated = {
+      ...current,
+      image: resolved.image,
+      fullImage: resolved.fullImage,
+      photoLoading: false,
+      photoError: false,
+      photoRetryCount: 0
+    };
+    state.sightings = state.sightings.map(sighting => sighting.id === item.id ? updated : sighting);
+    updateRenderedPhoto(updated, resolved.image);
+  });
+}
+
+function drainPhotoLoadQueue() {
+  while (state.photoLoadActive < PHOTO_BATCH_CONCURRENCY && state.photoLoadQueue.length) {
+    const ids = [];
+    while (ids.length < PHOTO_BATCH_SIZE && state.photoLoadQueue.length) {
+      const id = state.photoLoadQueue.shift();
+      state.photoLoadQueued.delete(id);
+      if (!ids.includes(id)) ids.push(id);
+    }
+    if (!ids.length) continue;
+    state.photoLoadActive += 1;
+    const promise = loadPhotoBatch(ids).catch(() => {
+      ids.forEach(id => markPhotoLoadError(id));
+    }).finally(() => {
+      state.photoLoadActive -= 1;
+      ids.forEach(id => state.photoLoadPromises.delete(id));
+      drainPhotoLoadQueue();
+    });
+    ids.forEach(id => state.photoLoadPromises.set(id, promise));
+  }
+}
+
+function queuePhotoLoad(id) {
+  if (!id || state.photoLoadPromises.has(id) || state.photoLoadQueued.has(id)) return;
+  const item = state.sightings.find(sighting => sighting.id === id);
+  if (!item?.photoLoading || !item.photoPath) return;
+  state.photoLoadQueued.add(id);
+  state.photoLoadQueue.push(id);
+  drainPhotoLoadQueue();
+}
+
+function retryPhotoLoad(id) {
+  const current = state.sightings.find(sighting => sighting.id === id);
+  if (!current?.photoPath || current.localOnly) return;
+  const retrying = { ...current, image: "", fullImage: "", photoLoading: true, photoError: false, photoRetryCount: (current.photoRetryCount || 0) + 1 };
+  state.sightings = state.sightings.map(sighting => sighting.id === id ? retrying : sighting);
+  updateRenderedPhoto(retrying, "", true);
+  queuePhotoLoad(id);
+}
+
+function cameraIconMarkup() {
+  return '<svg class="photo-camera-icon" viewBox="0 0 32 32" aria-hidden="true"><path d="M5 10h6l2-3h6l2 3h6v16H5V10Z"></path><circle cx="16" cy="18" r="5"></circle><path d="M25 13h.01"></path></svg>';
+}
+
+function observePhotoSlots() {
+  if (state.photoObserver) state.photoObserver.disconnect();
+  const slots = $$("[data-photo-entry-id]");
+  if (!slots.length) return;
+  if (!("IntersectionObserver" in window)) {
+    slots.slice(0, 12).forEach(slot => queuePhotoLoad(slot.dataset.photoEntryId));
+    return;
+  }
+  state.photoObserver = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (!entry.isIntersecting) return;
+      state.photoObserver.unobserve(entry.target);
+      queuePhotoLoad(entry.target.dataset.photoEntryId);
+    });
+  }, { rootMargin: "800px 0px", threshold: 0.01 });
+  slots.forEach(slot => state.photoObserver.observe(slot));
 }
 
 function setEmptyState(title, message) {
-  $("#entriesEmpty").innerHTML = `<span class="empty-mark">⌁</span><h3>${escapeHtml(title)}</h3><p>${escapeHtml(message)}</p>`;
+  const canRetry = /(sync|unavailable|offline)/i.test(title);
+  $("#entriesEmpty").innerHTML = '<span class="empty-mark">⌁</span><h3>' + escapeHtml(title) + '</h3><p>' + escapeHtml(message) + "</p>" + (canRetry ? '<button class="empty-retry" data-empty-retry type="button">Try again</button>' : "");
 }
 
 function updateStats() {
@@ -347,6 +748,10 @@ function speciesGroups() {
       family: item.family,
       count: 0,
       image: "",
+      photoLoading: false,
+      photoError: false,
+      photoEntryId: "",
+      photoPath: "",
       latestDate: item.date,
       firstDate: item.date
     };
@@ -354,11 +759,152 @@ function speciesGroups() {
     if (!group.scientific && item.scientific) group.scientific = item.scientific;
     if (!group.family && item.family) group.family = item.family;
     if (!group.image && item.image) group.image = item.image;
+    if (!group.image && item.photoLoading) group.photoLoading = true;
+    if (!group.image && item.photoError) group.photoError = true;
+    if (!group.photoEntryId && item.photoPath) {
+      group.photoEntryId = item.id;
+      group.photoPath = item.photoPath;
+    }
     if ((item.date || "") > (group.latestDate || "")) group.latestDate = item.date;
     if ((item.date || "") < (group.firstDate || "")) group.firstDate = item.date;
     groups.set(key, group);
   });
   return [...groups.values()].sort((first, second) => first.species.localeCompare(second.species, undefined, { sensitivity: "base" }));
+}
+
+function renderObserverProfile() {
+  const groups = speciesGroups();
+  const groupByKey = new Map(groups.map(group => [group.key, group]));
+  const favorites = state.favoriteSpecies.map(key => groupByKey.get(key)).filter(Boolean);
+  const available = favorites.length >= MAX_FAVORITE_SPECIES
+    ? []
+    : groups.filter(group => !state.favoriteSpecies.includes(group.key));
+  const fieldDays = new Set(state.sightings.map(item => item.date).filter(Boolean)).size;
+  const families = new Set(state.sightings.map(item => item.family?.trim().toLowerCase()).filter(Boolean)).size;
+  const places = new Map();
+  const familyCounts = new Map();
+  state.sightings.forEach(item => {
+    const place = item.location?.trim();
+    if (place) places.set(place, (places.get(place) || 0) + 1);
+    const family = item.family?.trim();
+    if (family) familyCounts.set(family, (familyCounts.get(family) || 0) + 1);
+  });
+  const mostVisited = [...places.entries()].sort((first, second) => second[1] - first[1])[0]?.[0] || "—";
+  const leadingFamily = [...familyCounts.entries()].sort((first, second) => second[1] - first[1])[0]?.[0] || "—";
+  const dates = state.sightings.map(item => item.date).filter(Boolean).sort();
+  $("#profilePageEntries").textContent = state.sightings.length;
+  $("#profilePageSpecies").textContent = groups.length;
+  $("#profilePagePlaces").textContent = places.size;
+  $("#profilePageDays").textContent = fieldDays;
+  $("#profilePagePhotos").textContent = state.sightings.filter(item => item.image || item.photoPath).length;
+  $("#profilePageFamilies").textContent = families;
+  $("#profilePagePinCount").textContent = `${favorites.length} / ${MAX_FAVORITE_SPECIES}`;
+  $("#profilePagePinnedLabel").textContent = favorites.length ? `${favorites.length} pinned / ${MAX_FAVORITE_SPECIES} slots` : "Choose up to four";
+  $("#profileLatestEntry").textContent = dates.length ? formatDate(dates[dates.length - 1]) : "—";
+  $("#profileEarliestEntry").textContent = dates.length ? formatDate(dates[0]) : "—";
+  $("#profileTopPlace").textContent = mostVisited;
+  $("#profileTopFamily").textContent = leadingFamily;
+
+  const grid = $("#profileFavoriteGrid");
+  grid.innerHTML = favorites.map((group, index) => {
+    const photo = group.image
+      ? `<img class="profile-favorite-image photo-image-pending" src="${escapeHtml(group.image)}" alt="" loading="lazy" decoding="async" />`
+      : photoPlaceholderMarkup(group.photoLoading, group.photoError, group.photoEntryId);
+    const countLabel = `${group.count} ${group.count === 1 ? "sighting" : "sightings"}`;
+    return `<article class="profile-page-favorite-card" data-profile-species-key="${escapeHtml(group.key)}">
+      <button class="profile-page-favorite-main" type="button" data-profile-select="${escapeHtml(group.key)}" aria-label="Show ${escapeHtml(group.species)} sightings">
+        <span class="profile-page-favorite-photo"${group.photoLoading ? ` data-photo-entry-id="${escapeHtml(group.photoEntryId)}"` : ""}>${photo}</span>
+        <span class="profile-page-favorite-info"><span class="favorite-rank">0${index + 1}</span><strong>${escapeHtml(group.species)}</strong>${group.scientific ? `<em>${escapeHtml(group.scientific)}</em>` : ""}<span>${countLabel}${group.family ? ` · ${escapeHtml(group.family)}` : ""}</span></span>
+      </button>
+      <button class="profile-page-unpin" type="button" data-unfavorite-key="${escapeHtml(group.key)}" aria-label="Unpin ${escapeHtml(group.species)}">×</button>
+    </article>`;
+  }).join("");
+  $("#profileFavoriteEmpty").hidden = favorites.length > 0;
+  favorites.forEach(group => {
+    const card = $$(".profile-page-favorite-card", grid).find(item => item.dataset.profileSpeciesKey === group.key);
+    const photo = card?.querySelector(".profile-page-favorite-photo");
+    if (photo && group.photoEntryId) photo.dataset.photoEntryId = group.photoEntryId;
+  });
+  $$(".profile-favorite-image", grid).forEach(image => watchRenderedImage(image, image.closest(".profile-page-favorite-photo")));
+
+  const addButton = $("#profileAddButton");
+  const picker = $("#profilePicker");
+  const pickerGrid = $("#profilePickerGrid");
+  const pickerEmpty = $("#profilePickerEmpty");
+  const canAdd = favorites.length < MAX_FAVORITE_SPECIES && available.length > 0;
+  addButton.disabled = !canAdd;
+  addButton.setAttribute("aria-expanded", String(state.profilePickerOpen));
+  addButton.textContent = favorites.length >= MAX_FAVORITE_SPECIES
+    ? "4 slots full"
+    : !groups.length
+      ? "No birds yet"
+      : available.length
+        ? "Pin a bird"
+        : "All birds pinned";
+  picker.hidden = !state.profilePickerOpen;
+  pickerEmpty.textContent = favorites.length >= MAX_FAVORITE_SPECIES
+    ? "Remove a pinned bird first to free a slot."
+    : "All available birds are already pinned.";
+  pickerEmpty.hidden = available.length > 0;
+  pickerGrid.innerHTML = available.map(group => {
+    const photo = group.image
+      ? '<img class="profile-picker-image photo-image-pending" src="' + escapeHtml(group.image) + '" alt="" loading="lazy" decoding="async" />'
+      : photoPlaceholderMarkup(group.photoLoading, group.photoError, group.photoEntryId);
+    const countLabel = group.count + " " + (group.count === 1 ? "sighting" : "sightings");
+    return '<button class="profile-picker-card" type="button" data-profile-pin-key="' + escapeHtml(group.key) + '" aria-label="Pin ' + escapeHtml(group.species) + '">' +
+      '<span class="profile-picker-photo"' + (group.photoLoading ? ' data-photo-entry-id="' + escapeHtml(group.photoEntryId) + '"' : "") + ">" + photo + "</span>" +
+      '<span class="profile-picker-info"><strong>' + escapeHtml(group.species) + "</strong>" + (group.scientific ? "<em>" + escapeHtml(group.scientific) + "</em>" : "") + "<span>" + countLabel + "</span></span>" +
+      '<span class="profile-picker-mark" aria-hidden="true">+</span></button>';
+  }).join("");
+  available.forEach(group => {
+    const card = $$(".profile-picker-card", pickerGrid).find(item => item.dataset.profilePinKey === group.key);
+    const photo = card?.querySelector(".profile-picker-photo");
+    if (photo && group.photoEntryId) photo.dataset.photoEntryId = group.photoEntryId;
+  });
+  $$(".profile-picker-image", pickerGrid).forEach(image => watchRenderedImage(image, image.closest(".profile-picker-photo")));
+}
+
+function toggleFavoriteSpecies(key) {
+  const favorites = [...state.favoriteSpecies];
+  const index = favorites.indexOf(key);
+  if (index >= 0) {
+    favorites.splice(index, 1);
+    state.favoriteSpecies = favorites;
+    writeFavoriteSpecies(favorites);
+    renderEntries();
+    showToast("Favorite bird unpinned");
+    return;
+  }
+  if (favorites.length >= MAX_FAVORITE_SPECIES) {
+    showToast("Four favorites max — unpin one first");
+    return;
+  }
+  favorites.push(key);
+  state.favoriteSpecies = favorites;
+  writeFavoriteSpecies(favorites);
+  renderEntries();
+  showToast("Bird pinned to your profile");
+}
+
+function setProfileView(show) {
+  if (state.sharedView) return;
+  const profilePage = $("#profilePage");
+  if (show) state.profileReturnFocus = document.activeElement;
+  profilePage.hidden = !show;
+  $("#top").hidden = false;
+  $("#profileToggle").textContent = show ? "Journal" : "Profile";
+  $("#profileToggle").setAttribute("aria-pressed", String(show));
+  document.body.classList.toggle("profile-mode", show);
+  if (show) {
+    renderObserverProfile();
+    observePhotoSlots();
+    $("#profileBack").focus();
+  } else {
+    state.profilePickerOpen = false;
+    const returnFocus = state.profileReturnFocus;
+    state.profileReturnFocus = null;
+    if (returnFocus?.focus) returnFocus.focus();
+  }
 }
 
 function renderSpeciesIndex() {
@@ -370,18 +916,25 @@ function renderSpeciesIndex() {
 
   grid.innerHTML = groups.map(group => {
     const photo = group.image
-      ? `<img class="species-image" src="${escapeHtml(group.image)}" alt="" loading="lazy" />`
-      : `<div class="photo-placeholder">no photo</div>`;
+      ? '<img class="species-image photo-image-pending" src="' + escapeHtml(group.image) + '" alt="" loading="lazy" decoding="async" /><div class="photo-placeholder photo-loading" role="status" aria-label="Loading photo"></div>'
+      : photoPlaceholderMarkup(group.photoLoading, group.photoError, group.photoEntryId);
     const countLabel = `${group.count} ${group.count === 1 ? "sighting" : "sightings"}`;
-    return `<button class="species-card${state.speciesFilter === group.key ? " active" : ""}" type="button" data-species-key="${escapeHtml(group.key)}" aria-pressed="${state.speciesFilter === group.key}">
-      <span class="species-card-photo">${photo}</span>
-      <span class="species-card-info"><strong>${escapeHtml(group.species)}</strong>${group.scientific ? `<em>${escapeHtml(group.scientific)}</em>` : ""}<span>${countLabel}</span></span>
-    </button>`;
+    const isFavorite = state.favoriteSpecies.includes(group.key);
+    return `<article class="species-card${state.speciesFilter === group.key ? " active" : ""}" data-species-key="${escapeHtml(group.key)}">
+      <button class="species-card-select" type="button" data-species-key="${escapeHtml(group.key)}" aria-pressed="${state.speciesFilter === group.key}">
+        <span class="species-card-photo"${group.photoLoading ? ` data-photo-entry-id="${escapeHtml(group.photoEntryId)}"` : ""}>${photo}</span>
+        <span class="species-card-info"><strong>${escapeHtml(group.species)}</strong>${group.scientific ? `<em>${escapeHtml(group.scientific)}</em>` : ""}<span>${countLabel}</span></span>
+      </button>
+      <button class="species-favorite" type="button" data-favorite-key="${escapeHtml(group.key)}" aria-pressed="${isFavorite}" aria-label="${isFavorite ? "Unpin" : "Pin"} ${escapeHtml(group.species)}">${isFavorite ? "★" : "☆"}</button>
+    </article>`;
   }).join("");
 
-  $$(".species-image", grid).forEach(image => image.addEventListener("error", () => {
-    image.closest(".species-card-photo").innerHTML = '<div class="photo-placeholder">no photo</div>';
-  }, { once: true }));
+  groups.forEach(group => {
+    const card = $$(".species-card", grid).find(item => item.dataset.speciesKey === group.key);
+    const photo = card?.querySelector(".species-card-photo");
+    if (photo && group.photoEntryId) photo.dataset.photoEntryId = group.photoEntryId;
+  });
+  $$(".species-image", grid).forEach(image => watchRenderedImage(image, image.closest(".species-card-photo")));
 
   empty.hidden = groups.length > 0;
   $("#speciesCollectionCount").textContent = groups.length;
@@ -396,6 +949,7 @@ function renderSpeciesIndex() {
 function renderEntries() {
   const list = $("#entriesList");
   const empty = $("#entriesEmpty");
+  renderObserverProfile();
   renderSpeciesIndex();
   renderFamilyFilter();
   renderYearFilter();
@@ -406,12 +960,14 @@ function renderEntries() {
 
   list.innerHTML = items.map((item, index) => {
     const date = monthLabel(item.date);
-    const photoAction = state.sharedView ? "" : `<button class="photo-action" data-replace-id="${escapeHtml(item.id)}" type="button">${item.image ? "Replace" : "Add photo"}</button>`;
+    const hasPhoto = Boolean(item.image || item.photoPath || item.photoDataUrl);
     const localTag = item.localOnly ? '<span class="local-tag">ON DEVICE</span>' : (item.pendingPhotoSync ? '<span class="local-tag">PHOTO QUEUED</span>' : "");
-    const photo = item.image
-      ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" tabindex="0" role="button" aria-label="Enlarge photo of ${escapeHtml(item.species)}" loading="lazy" />${photoAction}</div>`
-      : `<div class="entry-photo"><div class="photo-placeholder">no photo</div>${photoAction}</div>`;
-    return `<article class="entry-card" style="animation-delay:${Math.min(index * 45, 240)}ms">
+    const photo = hasPhoto
+      ? '<div class="entry-photo entry-photo-collapsed" data-photo-preload-id="' + escapeHtml(item.id) + '"><button class="photo-expand-button" data-photo-lightbox-id="' + escapeHtml(item.id) + '" type="button" aria-label="Open photo of ' + escapeHtml(item.species) + '">' + cameraIconMarkup() + "<span>Open photo</span></button></div>"
+      : state.sharedView
+        ? '<div class="entry-photo entry-photo-collapsed"><span class="photo-expand-button is-disabled" role="status">' + cameraIconMarkup() + "<span>No photo</span></span></div>"
+        : '<div class="entry-photo entry-photo-collapsed"><button class="photo-expand-button" data-replace-id="' + escapeHtml(item.id) + '" type="button" aria-label="Add photo to ' + escapeHtml(item.species) + '">' + cameraIconMarkup() + "<span>Add photo</span></button></div>";
+    return `<article class="entry-card" data-entry-id="${escapeHtml(item.id)}" style="animation-delay:${Math.min(index * 45, 240)}ms">
       <div class="entry-date">${date.day}<span>${date.month}</span></div>
       <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span>${item.family ? `<span class="family-tag">${escapeHtml(item.family)}</span>` : ""}${localTag}</div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
       ${photo}
@@ -419,12 +975,9 @@ function renderEntries() {
     </article>`;
   }).join("");
 
-  $$(".entry-image", list).forEach(image => image.addEventListener("error", () => {
-    const placeholder = document.createElement("div");
-    placeholder.className = "photo-placeholder";
-    placeholder.textContent = "no photo";
-    image.replaceWith(placeholder);
-  }, { once: true }));
+  $$(".entry-image", list).forEach(image => watchRenderedImage(image, image.closest(".entry-photo")));
+  observePhotoSlots();
+  observePhotoPreloads();
 
   empty.hidden = items.length > 0;
   updateStats();
@@ -461,18 +1014,157 @@ function renderLocationFilter() {
   select.value = state.locationFilter;
 }
 
-function openLightbox(image) {
-  state.modalReturnFocus = document.activeElement;
-  $("#lightboxImage").src = image.currentSrc || image.src;
-  $("#lightboxImage").alt = image.alt;
-  $("#lightboxCaption").textContent = image.alt;
+async function resolvePhotoForLightbox(item) {
+  if (!item?.photoPath || !state.client) return { image: "", fullImage: "" };
+  const thumbnailPath = thumbnailPathFor(item.photoPath);
+  const thumbnailUrls = await signedPhotoUrls([thumbnailPath]);
+  const thumbnail = thumbnailUrls.get(thumbnailPath) || "";
+  const originalUrls = await signedPhotoUrls([item.photoPath]);
+  const original = originalUrls.get(item.photoPath) || "";
+  return resolveRemotePhoto(item, thumbnail, original);
+}
+
+async function preloadPhotoBatch(ids) {
+  const items = ids
+    .map(id => state.sightings.find(sighting => sighting.id === id))
+    .filter(item => item?.photoPath && !item.localOnly && !item.image && !state.photoPreloadPromises.has(item.id));
+  if (!items.length) return;
+  const userId = state.user?.id || "";
+  const promise = (async () => {
+    const thumbnailPaths = items.map(item => thumbnailPathFor(item.photoPath));
+    const thumbnailUrls = await signedPhotoUrls(thumbnailPaths);
+    const originalItems = items.filter(item => !thumbnailUrls.has(thumbnailPathFor(item.photoPath)));
+    const originalUrls = await signedPhotoUrls(originalItems.map(item => item.photoPath));
+    await Promise.all(items.map(async item => {
+      const resolved = await resolveRemotePhoto(
+        item,
+        thumbnailUrls.get(thumbnailPathFor(item.photoPath)) || "",
+        originalUrls.get(item.photoPath) || ""
+      );
+      const current = state.sightings.find(sighting => sighting.id === item.id);
+      if (!current || current.photoPath !== item.photoPath || (userId && state.user?.id !== userId)) return;
+      if (!resolved.image) {
+        const failed = { ...current, image: "", fullImage: "", photoError: true, photoLoading: false, photoRetryCount: (current.photoRetryCount || 0) + 1 };
+        state.sightings = state.sightings.map(sighting => sighting.id === item.id ? failed : sighting);
+        updateRenderedPhoto(failed, "", false, true);
+        return;
+      }
+      const updated = { ...current, image: resolved.image, fullImage: resolved.fullImage, photoError: false, photoLoading: false, photoRetryCount: 0 };
+      state.sightings = state.sightings.map(sighting => sighting.id === item.id ? updated : sighting);
+      updateRenderedPhoto(updated, resolved.image);
+    }));
+  })().finally(() => {
+    items.forEach(item => {
+      if (state.photoPreloadPromises.get(item.id) === promise) state.photoPreloadPromises.delete(item.id);
+    });
+  });
+  items.forEach(item => state.photoPreloadPromises.set(item.id, promise));
+  return promise;
+}
+
+function observePhotoPreloads() {
+  if (state.photoPreloadObserver) state.photoPreloadObserver.disconnect();
+  const slots = $$("[data-photo-preload-id]");
+  if (!slots.length) return;
+  const preload = slotsToLoad => { void preloadPhotoBatch(slotsToLoad.map(slot => slot.dataset.photoPreloadId)).catch(() => {}); };
+  if (!("IntersectionObserver" in window)) {
+    preload(slots.slice(0, 8));
+    return;
+  }
+  state.photoPreloadObserver = new IntersectionObserver(entries => {
+    const visible = entries.filter(entry => entry.isIntersecting);
+    visible.forEach(entry => state.photoPreloadObserver.unobserve(entry.target));
+    if (visible.length) preload(visible.map(entry => entry.target));
+  }, { rootMargin: "360px 0px", threshold: 0.01 });
+  slots.forEach(slot => state.photoPreloadObserver.observe(slot));
+}
+
+function showLightboxImage(url, fallbackUrl, requestId, caption) {
+  const image = $("#lightboxImage");
+  let triedFallback = false;
+  image.onload = () => {
+    if (requestId === state.lightboxRequestId && !$("#imageLightbox").hidden) {
+      $("#lightboxCaption").textContent = caption;
+    }
+  };
+  image.onerror = () => {
+    if (requestId !== state.lightboxRequestId || $("#imageLightbox").hidden) return;
+    if (fallbackUrl && !triedFallback && fallbackUrl !== url) {
+      triedFallback = true;
+      image.src = fallbackUrl;
+      return;
+    }
+    image.removeAttribute("src");
+    $("#lightboxCaption").textContent = "Photo unavailable — try again";
+  };
+  image.src = url;
+}
+
+async function openLightboxForSighting(id, trigger) {
+  const item = state.sightings.find(sighting => sighting.id === id);
+  const requestId = ++state.lightboxRequestId;
+  state.modalReturnFocus = trigger || document.activeElement;
+  const lightboxImage = $("#lightboxImage");
+  lightboxImage.onload = null;
+  lightboxImage.onerror = null;
+  lightboxImage.removeAttribute("src");
+  lightboxImage.alt = item?.species || "Photo";
+  $("#lightboxCaption").textContent = item?.image ? item.species : "Loading photo…";
   $("#imageLightbox").hidden = false;
   document.body.style.overflow = "hidden";
   $("#closeLightbox").focus();
+  if (!item) return;
+  if (item.image) {
+    showLightboxImage(item.fullImage || item.image, item.fullImage ? item.image : "", requestId, item.species);
+    if (item.fullImage || !item.photoPath || state.sharedView) return;
+    const originalUrls = await signedPhotoUrls([item.photoPath]);
+    const original = originalUrls.get(item.photoPath) || "";
+    if (!original || requestId !== state.lightboxRequestId || $("#imageLightbox").hidden) return;
+    state.sightings = state.sightings.map(sighting => sighting.id === id ? { ...sighting, fullImage: original } : sighting);
+    showLightboxImage(original, item.image, requestId, item.species);
+    return;
+  }
+  if (!item.photoPath) {
+    $("#lightboxCaption").textContent = "No photo attached";
+    return;
+  }
+  try {
+    const resolved = await resolvePhotoForLightbox(item);
+    if (!resolved.image || requestId !== state.lightboxRequestId || $("#imageLightbox").hidden) {
+      if (requestId === state.lightboxRequestId && !resolved.image) $("#lightboxCaption").textContent = "Photo unavailable — try again";
+      return;
+    }
+    state.sightings = state.sightings.map(sighting => sighting.id === id
+      ? { ...sighting, image: resolved.image, fullImage: resolved.fullImage, photoError: false, photoLoading: false }
+      : sighting);
+    showLightboxImage(resolved.fullImage || resolved.image, resolved.fullImage ? resolved.image : "", requestId, item.species);
+  } catch (error) {
+    if (requestId === state.lightboxRequestId) $("#lightboxCaption").textContent = "Photo unavailable — try again";
+  }
+}
+
+async function openLightbox(image) {
+  const requestId = ++state.lightboxRequestId;
+  const item = state.sightings.find(sighting => sighting.id === image.dataset.sightingId);
+  state.modalReturnFocus = document.activeElement;
+  const imageUrl = image.currentSrc || image.src;
+  $("#lightboxImage").alt = image.alt;
+  $("#imageLightbox").hidden = false;
+  document.body.style.overflow = "hidden";
+  $("#closeLightbox").focus();
+  showLightboxImage(imageUrl, item?.fullImage && item.fullImage !== imageUrl ? item.fullImage : "", requestId, image.alt);
+  if (!item || state.sharedView || item.fullImage || !item.photoPath) return;
+  const original = await photoUrlForRow({ id: item.id, photo_path: item.photoPath }, readPhotoOverrides());
+  if (!original || requestId !== state.lightboxRequestId || $("#imageLightbox").hidden) return;
+  state.sightings = state.sightings.map(sighting => sighting.id === item.id ? { ...sighting, fullImage: original } : sighting);
+  showLightboxImage(original, imageUrl, requestId, image.alt);
 }
 
 function closeLightbox() {
+  state.lightboxRequestId += 1;
   $("#imageLightbox").hidden = true;
+  $("#lightboxImage").onload = null;
+  $("#lightboxImage").onerror = null;
   $("#lightboxImage").removeAttribute("src");
   document.body.style.overflow = "";
   if (state.modalReturnFocus?.focus) state.modalReturnFocus.focus();
@@ -503,6 +1195,13 @@ function closeSpeciesAlert() {
 function safeFileName(value, fallback = "photo.jpg") {
   const name = String(value || fallback).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
   return name || fallback;
+}
+
+function thumbnailPathFor(photoPath) {
+  const value = String(photoPath || "");
+  const slash = value.lastIndexOf("/");
+  const dot = value.lastIndexOf(".");
+  return dot > slash ? `${value.slice(0, dot)}-thumb.jpg` : `${value}-thumb.jpg`;
 }
 
 async function loadOwnerShareToken() {
@@ -612,12 +1311,20 @@ async function replacePhoto(id, file) {
 
   const safeName = safeFileName(file.name);
   const newPath = `${state.user.id}/${randomId()}-${safeName}`;
+  const newThumbnailPath = thumbnailPathFor(newPath);
   showToast("Uploading new photo...");
 
   try {
     const bucket = state.client.storage.from(config.storageBucket || "field-photos");
-    const upload = await bucket.upload(newPath, file, { upsert: false, contentType: file.type || "image/jpeg" });
+    const payload = await photoUploadPayload(file);
+    const upload = await bucket.upload(newPath, payload, { upsert: false, contentType: payload.type || file.type || "image/jpeg" });
     if (upload.error) throw upload.error;
+    try {
+      const thumbnail = await photoUploadPayload(file, null, PHOTO_THUMB_MAX_DIMENSION, PHOTO_THUMB_QUALITY);
+      await bucket.upload(newThumbnailPath, thumbnail, { upsert: true, contentType: thumbnail.type || "image/jpeg" });
+    } catch (thumbnailError) {
+      // The full photo is still usable if thumbnail generation fails.
+    }
 
     const update = await state.client.from("sightings").update({ photo_path: newPath }).eq("id", id).select(SIGHTING_SELECT).single();
     if (update.error) throw update.error;
@@ -633,14 +1340,14 @@ async function replacePhoto(id, file) {
     let cleanupError = null;
     if (item.photoPath) {
       try {
-        cleanupError = (await bucket.remove([item.photoPath]))?.error || null;
+        cleanupError = (await bucket.remove([item.photoPath, thumbnailPathFor(item.photoPath)]))?.error || null;
       } catch (cleanupFailure) {
         cleanupError = cleanupFailure;
       }
     }
     showToast(cleanupError ? "Photo updated; old file could not be removed" : "Photo updated");
   } catch (error) {
-    if (!isServiceUnavailableError(error)) await state.client.storage.from(config.storageBucket || "field-photos").remove([newPath]);
+    if (!isServiceUnavailableError(error)) await state.client.storage.from(config.storageBucket || "field-photos").remove([newPath, newThumbnailPath]);
     showToast(error.message || "Could not update photo");
   }
 }
@@ -674,6 +1381,8 @@ function configureSharedView() {
   $("#authToggle").hidden = true;
   $("#shareButton").hidden = true;
   $("#revokeShareButton").hidden = true;
+  $("#profileToggle").hidden = true;
+  $("#profileLaunch").hidden = true;
   $("#sightingForm").hidden = true;
   $(".lookup-block").hidden = true;
 }
@@ -843,6 +1552,7 @@ async function syncLocalSightings(userId = state.user?.id) {
 
   for (const row of rows) {
     let photoPath = "";
+    let thumbnailPath = "";
     try {
       if (row.photoDataUrl) {
         const blob = await dataUrlToBlob(row.photoDataUrl);
@@ -850,6 +1560,13 @@ async function syncLocalSightings(userId = state.user?.id) {
         photoPath = `${userId}/${row.clientId || row.id}-${fileName}`;
         const upload = await bucket.upload(photoPath, blob, { upsert: true, contentType: blob.type || "image/jpeg" });
         if (upload.error) throw upload.error;
+        thumbnailPath = thumbnailPathFor(photoPath);
+        try {
+          const thumbnail = await thumbnailUploadPayloadFromDataUrl(row.photoDataUrl);
+          await bucket.upload(thumbnailPath, thumbnail, { upsert: true, contentType: thumbnail.type || "image/jpeg" });
+        } catch (thumbnailError) {
+          thumbnailPath = "";
+        }
       }
 
       const inserted = await insertSighting(localInsertPayload(row, photoPath, userId), row.clientId || row.id, userId);
@@ -863,7 +1580,7 @@ async function syncLocalSightings(userId = state.user?.id) {
       }
       synced.push(normalized);
     } catch (error) {
-      if (photoPath && !isServiceUnavailableError(error)) await bucket.remove([photoPath]);
+      if (photoPath && !isServiceUnavailableError(error)) await bucket.remove([photoPath, thumbnailPath].filter(Boolean));
       remaining.push(row, ...rows.slice(rows.indexOf(row) + 1));
       writeLocalSightings(remaining, userId);
       return { synced, error };
@@ -886,6 +1603,7 @@ async function syncPhotoOverrides() {
     const override = overrides[id];
     if (!item || !override?.dataUrl) continue;
     let photoPath = "";
+    let thumbnailPath = "";
     let databaseUpdated = false;
     try {
       const blob = await dataUrlToBlob(override.dataUrl);
@@ -893,10 +1611,17 @@ async function syncPhotoOverrides() {
       photoPath = `${state.user.id}/${id}-override-${fileName}`;
       const upload = await bucket.upload(photoPath, blob, { upsert: true, contentType: blob.type || "image/jpeg" });
       if (upload.error) throw upload.error;
+      thumbnailPath = thumbnailPathFor(photoPath);
+      try {
+        const thumbnail = await thumbnailUploadPayloadFromDataUrl(override.dataUrl);
+        await bucket.upload(thumbnailPath, thumbnail, { upsert: true, contentType: thumbnail.type || "image/jpeg" });
+      } catch (thumbnailError) {
+        // The full photo is still usable if thumbnail generation fails.
+      }
       const update = await state.client.from("sightings").update({ photo_path: photoPath }).eq("id", id).select(SIGHTING_SELECT).single();
       if (update.error) throw update.error;
       databaseUpdated = true;
-      if (item.photoPath) await bucket.remove([item.photoPath]);
+      if (item.photoPath) await bucket.remove([item.photoPath, thumbnailPathFor(item.photoPath)]);
       let normalized = await normalizeRow(update.data, overrides);
       if (state.ownerShareToken) {
         const sharedRow = await syncSharedPhotoForRow(normalized, item.sharePhotoPath);
@@ -905,7 +1630,7 @@ async function syncPhotoOverrides() {
       delete overrides[id];
       state.sightings = state.sightings.map(sighting => sighting.id === id ? normalized : sighting);
     } catch (error) {
-      if (photoPath && !databaseUpdated && !isServiceUnavailableError(error)) await bucket.remove([photoPath]);
+      if (photoPath && !databaseUpdated && !isServiceUnavailableError(error)) await bucket.remove([photoPath, thumbnailPath].filter(Boolean));
       firstError ||= error;
     }
   }
@@ -913,7 +1638,7 @@ async function syncPhotoOverrides() {
   return firstError;
 }
 
-async function completeBackgroundJournalSync(userId, photoOverrides, ownerSharePromise) {
+async function completeBackgroundJournalSync(userId, ownerSharePromise) {
   if (!state.client || !state.user || state.user.id !== userId || state.offline) return;
   try {
     const localSync = await syncLocalSightings(userId);
@@ -931,7 +1656,6 @@ async function completeBackgroundJournalSync(userId, photoOverrides, ownerShareP
     if (state.user?.id !== userId || state.offline) return;
     const sharePhotoErrors = await syncMissingSharedPhotos();
     if (state.user?.id !== userId || state.offline) return;
-    await hydrateRemotePhotos(userId, photoOverrides);
 
     if (localSync.synced.length) {
       showToast(`${localSync.synced.length} offline ${localSync.synced.length === 1 ? "sighting" : "sightings"} synced`);
@@ -943,8 +1667,56 @@ async function completeBackgroundJournalSync(userId, photoOverrides, ownerShareP
   }
 }
 
+async function fetchJournalPage(userId, offset = 0) {
+  if (!state.client || state.user?.id !== userId) return [];
+  const result = await withTimeout(
+    state.client.from("sightings")
+      .select(SIGHTING_SELECT)
+      .order("seen_on", { ascending: false })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + JOURNAL_PAGE_SIZE - 1),
+    JOURNAL_TIMEOUT_MS,
+    offset ? "Older journal entries timed out" : "Journal request timed out"
+  );
+  if (result.error) throw result.error;
+  return result.data || [];
+}
+
+async function loadOlderJournalPages(userId, offset, photoOverrides, ownerSharePromise) {
+  let nextOffset = offset;
+  let partialError = null;
+  try {
+    while (nextOffset >= JOURNAL_PAGE_SIZE) {
+      const page = await fetchJournalPage(userId, nextOffset);
+      if (state.user?.id !== userId || state.offline) return;
+      if (!page.length) break;
+      const normalized = await normalizeRows(page, photoOverrides, { deferRemotePhotos: true });
+      state.sightings = [
+        ...state.sightings.filter(item => !item.localOnly),
+        ...normalized,
+        ...localRowsForView()
+      ];
+      renderEntries();
+      nextOffset += page.length;
+      if (page.length < JOURNAL_PAGE_SIZE) break;
+    }
+  } catch (error) {
+    partialError = error;
+  }
+
+  if (state.user?.id !== userId || state.offline) return;
+  setConnection(partialError ? "partial journal" : "synced", "ready");
+  if (partialError) showToast("Recent sightings loaded; older entries could not sync");
+  const backgroundSync = completeBackgroundJournalSync(userId, ownerSharePromise);
+  state.backgroundSyncPromise = backgroundSync;
+  backgroundSync.finally(() => {
+    if (state.backgroundSyncPromise === backgroundSync) state.backgroundSyncPromise = null;
+  });
+}
+
 async function loadSightings() {
   const requestedUserId = state.user?.id || "";
+  if (state.journalBackgroundPromise && state.journalBackgroundUserId === requestedUserId) return state.journalBackgroundPromise;
   if (state.loadPromise) {
     if (state.loadUserId === requestedUserId) return state.loadPromise;
     await state.loadPromise;
@@ -977,13 +1749,9 @@ async function loadSightingsInternal(userId) {
   if (state.user.id !== userId) return;
   const ownerSharePromise = loadOwnerShareToken();
   setConnection("syncing journal", "syncing");
-  let result;
+  let data;
   try {
-    result = await withTimeout(
-      state.client.from("sightings").select(SIGHTING_SELECT).order("seen_on", { ascending: false }).order("created_at", { ascending: false }),
-      NETWORK_TIMEOUT_MS,
-      "Journal request timed out"
-    );
+    data = await fetchJournalPage(userId);
   } catch (requestError) {
     state.offline = true;
     state.sightings = localRowsForView();
@@ -994,33 +1762,26 @@ async function loadSightingsInternal(userId) {
     showToast("Journal request timed out — working locally");
     return;
   }
-  const { data, error } = result;
   if (state.user?.id !== userId) return;
-  if (error) {
-    state.offline = true;
-    state.sightings = localRowsForView();
-    setConnection("offline journal", "offline");
-    setEmptyState("Working offline.", error.message || "Your local sightings are safe. Refresh when the service is available.");
-    renderAuthPanel();
-    renderEntries();
-    showToast(error.message ? `Service error — ${error.message}` : "Service unavailable — working locally");
-    return;
-  }
 
   state.offline = false;
   const photoOverrides = readPhotoOverrides();
   state.sightings = [
-    ...(await normalizeRows(data || [], photoOverrides, { deferRemotePhotos: true })),
+    ...(await normalizeRows(data, photoOverrides, { deferRemotePhotos: true })),
     ...localRowsForView()
   ];
   if (state.user?.id !== userId) return;
   setConnection("synced", "ready");
   renderAuthPanel();
   renderEntries();
-  const backgroundSync = completeBackgroundJournalSync(userId, photoOverrides, ownerSharePromise);
-  state.backgroundSyncPromise = backgroundSync;
-  backgroundSync.finally(() => {
-    if (state.backgroundSyncPromise === backgroundSync) state.backgroundSyncPromise = null;
+  const backgroundJournal = loadOlderJournalPages(userId, data.length, photoOverrides, ownerSharePromise);
+  state.journalBackgroundPromise = backgroundJournal;
+  state.journalBackgroundUserId = userId;
+  backgroundJournal.finally(() => {
+    if (state.journalBackgroundPromise === backgroundJournal) {
+      state.journalBackgroundPromise = null;
+      state.journalBackgroundUserId = "";
+    }
   });
 }
 
@@ -1058,6 +1819,10 @@ function applySession(session) {
   if (!nextUser || nextUser.id !== state.user?.id) {
     state.ownerShareToken = "";
     state.anonymousImportOffered = false;
+    state.journalBackgroundPromise = null;
+    state.journalBackgroundUserId = "";
+    state.photoPreloadObserver?.disconnect();
+    state.photoPreloadPromises.clear();
     state.speciesFilter = "all";
     state.familyFilter = "all";
     state.yearFilter = "all";
@@ -1066,6 +1831,7 @@ function applySession(session) {
     state.search = "";
   }
   state.user = nextUser;
+  state.favoriteSpecies = readFavoriteSpecies();
   renderAuthPanel();
   if (state.user) {
     if (!state.anonymousImportOffered && anonymousPendingCount()) {
@@ -1481,6 +2247,7 @@ async function handleAdd(event) {
   const speciesKey = species.toLowerCase();
   const isNewSpecies = !state.sightings.some(item => item.species.trim().toLowerCase() === speciesKey);
   let photoPath = "";
+  let thumbnailPath = "";
   const clientId = randomId();
   saveButton.disabled = true;
   saveButton.innerHTML = "Saving...";
@@ -1489,8 +2256,16 @@ async function handleAdd(event) {
     if (state.photoFile) {
       const fileName = safeFileName(state.photoFile.name);
       photoPath = `${state.user.id}/${clientId}-${fileName}`;
-      const upload = await state.client.storage.from(config.storageBucket || "field-photos").upload(photoPath, state.photoFile, { upsert: true, contentType: state.photoFile.type || "image/jpeg" });
+      const payload = await photoUploadPayload(state.photoFile, state.photoDataPromise);
+      const upload = await state.client.storage.from(config.storageBucket || "field-photos").upload(photoPath, payload, { upsert: true, contentType: payload.type || state.photoFile.type || "image/jpeg" });
       if (upload.error) throw upload.error;
+      thumbnailPath = thumbnailPathFor(photoPath);
+      try {
+        const thumbnail = await photoUploadPayload(state.photoFile, null, PHOTO_THUMB_MAX_DIMENSION, PHOTO_THUMB_QUALITY);
+        await state.client.storage.from(config.storageBucket || "field-photos").upload(thumbnailPath, thumbnail, { upsert: true, contentType: thumbnail.type || "image/jpeg" });
+      } catch (thumbnailError) {
+        // The full photo is still usable if thumbnail generation fails.
+      }
     }
 
     const inserted = await insertSighting({ user_id: state.user.id, client_id: clientId, species, scientific_name: String(data.get("scientificName") || "").trim() || null, family_name: String(data.get("familyName") || "").trim() || null, seen_on: String(data.get("seenDate")), location: String(data.get("location") || "").trim(), notes: String(data.get("fieldNote") || "").trim() || null, photo_path: photoPath || null, share_photo_path: null }, clientId, state.user.id);
@@ -1512,7 +2287,7 @@ async function handleAdd(event) {
     else showToast(sharePhotoError ? `${species} saved; shared photo is pending` : `${species} saved to your notebook`);
   } catch (error) {
     const unavailable = isServiceUnavailableError(error);
-    if (photoPath && !unavailable) await state.client.storage.from(config.storageBucket || "field-photos").remove([photoPath]);
+    if (photoPath && !unavailable) await state.client.storage.from(config.storageBucket || "field-photos").remove([photoPath, thumbnailPath].filter(Boolean));
     if (unavailable) {
       state.offline = true;
       setConnection("offline journal", "offline");
@@ -1569,7 +2344,7 @@ async function deleteSighting(id) {
   }
   const { error } = await state.client.from("sightings").delete().eq("id", id);
   if (error) { showToast(error.message); return; }
-  if (item.photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([item.photoPath]);
+  if (item.photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([item.photoPath, thumbnailPathFor(item.photoPath)]);
   if (item.sharePhotoPath) await state.client.storage.from(config.shareStorageBucket || "field-share-photos").remove([item.sharePhotoPath]);
   const overrides = readPhotoOverrides();
   if (overrides[id]) {
@@ -1661,10 +2436,12 @@ async function importJson(file) {
 }
 
 function init() {
+  applyTheme();
   configureSharedView();
   resetForm();
   renderEntries();
 
+  $("#themeToggle").addEventListener("click", toggleTheme);
   $("#authToggle").addEventListener("click", openAuthPanel);
   $("#shareButton").addEventListener("click", createShareLink);
   $("#revokeShareButton").addEventListener("click", revokeShareLink);
@@ -1726,6 +2503,52 @@ function init() {
   $("#cancelEdit").addEventListener("click", resetForm);
   $("#sightingForm").addEventListener("submit", handleAdd);
   $("#refreshButton").addEventListener("click", retryConnection);
+  $("#entriesEmpty").addEventListener("click", event => {
+    if (event.target.closest("[data-empty-retry]")) retryConnection();
+  });
+  $("#profileToggle").addEventListener("click", () => setProfileView($("#profilePage").hidden));
+  $("#profileLaunch").addEventListener("click", () => setProfileView(true));
+  $("#profileBack").addEventListener("click", () => setProfileView(false));
+  $("#profilePage").addEventListener("click", event => {
+    if (event.target.closest("[data-profile-close]")) setProfileView(false);
+  });
+  $("#profileAddButton").addEventListener("click", () => {
+    if ($("#profileAddButton").disabled) return;
+    state.profilePickerOpen = !state.profilePickerOpen;
+    renderObserverProfile();
+    observePhotoSlots();
+  });
+  $("#profilePickerClose").addEventListener("click", () => {
+    state.profilePickerOpen = false;
+    renderObserverProfile();
+    observePhotoSlots();
+  });
+  $("#profilePickerGrid").addEventListener("click", event => {
+    const pin = event.target.closest("[data-profile-pin-key]");
+    if (pin) toggleFavoriteSpecies(pin.dataset.profilePinKey);
+  });
+  document.addEventListener("click", event => {
+    const retry = event.target.closest("[data-photo-retry-id]");
+    if (!retry) return;
+    event.preventDefault();
+    event.stopPropagation();
+    retryPhotoLoad(retry.dataset.photoRetryId);
+  });
+  document.addEventListener("keydown", event => {
+    if ((event.key !== "Enter" && event.key !== " ") || !event.target?.matches?.("[data-photo-retry-id]")) return;
+    event.preventDefault();
+    retryPhotoLoad(event.target.dataset.photoRetryId);
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || $("#profilePage").hidden) return;
+    if (state.profilePickerOpen) {
+      state.profilePickerOpen = false;
+      renderObserverProfile();
+      observePhotoSlots();
+      return;
+    }
+    setProfileView(false);
+  });
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
   $("#familyFilter").addEventListener("change", event => { state.familyFilter = event.target.value; renderEntries(); });
   $("#yearFilter").addEventListener("change", event => { state.yearFilter = event.target.value; renderEntries(); });
@@ -1737,15 +2560,38 @@ function init() {
   $("#importButton").addEventListener("click", () => $("#importInput").click());
   $("#importInput").addEventListener("change", event => importJson(event.currentTarget.files?.[0]));
   $("#speciesGrid").addEventListener("click", event => {
+    const favorite = event.target.closest("[data-favorite-key]");
+    if (favorite) {
+      toggleFavoriteSpecies(favorite.dataset.favoriteKey);
+      return;
+    }
     const card = event.target.closest("[data-species-key]");
     if (!card) return;
     state.speciesFilter = card.dataset.speciesKey;
     renderEntries();
     $("#entriesTitle").scrollIntoView({ behavior: "smooth", block: "start" });
   });
+  $("#profileFavoriteGrid").addEventListener("click", event => {
+    const unpin = event.target.closest("[data-unfavorite-key]");
+    if (unpin) {
+      toggleFavoriteSpecies(unpin.dataset.unfavoriteKey);
+      return;
+    }
+    const select = event.target.closest("[data-profile-select]");
+    if (!select) return;
+    state.speciesFilter = select.dataset.profileSelect;
+    setProfileView(false);
+    renderEntries();
+    $("#entriesTitle").scrollIntoView({ behavior: "smooth", block: "start" });
+  });
   $("#clearSpeciesFilter").addEventListener("click", () => { state.speciesFilter = "all"; renderEntries(); });
   $("#speciesToggle").addEventListener("click", () => { state.speciesExpanded = !state.speciesExpanded; renderEntries(); });
   $("#entriesList").addEventListener("click", event => {
+    const photoButton = event.target.closest("[data-photo-lightbox-id]");
+    if (photoButton) {
+      openLightboxForSighting(photoButton.dataset.photoLightboxId, photoButton);
+      return;
+    }
     const replaceButton = event.target.closest("[data-replace-id]");
     if (replaceButton) { chooseReplacementPhoto(replaceButton.dataset.replaceId); return; }
     const editButton = event.target.closest("[data-edit-id]");

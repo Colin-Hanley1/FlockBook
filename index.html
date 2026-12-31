@@ -19,7 +19,7 @@
         <span class="brand-bird" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 22.8C11.2 12 21.6 9.2 29.7 13.1c4.6 2.2 5.4 7.6 1.5 10.8-3.6 2.9-9.2 1.2-11.9-1.8C16.7 19.3 12.3 18.9 7 22.8Z" fill="currentColor"/><path d="m8.4 23.6 12.7 5.9M28.6 14.1l4.2-4.3M30.7 19.2H36" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
         <span><strong>flockbook</strong><small>bird life list</small></span>
       </a>
-      <div class="header-actions"><span class="connection-status" id="connectionStatus"><i></i><span>checking connection</span></span><button class="share-button" id="shareButton" type="button" hidden>Share</button><button class="revoke-share-button" id="revokeShareButton" type="button" hidden>Revoke share</button><button class="auth-button" id="authToggle" type="button">Sign in</button></div>
+      <div class="header-actions"><span class="connection-status" id="connectionStatus"><i></i><span>checking connection</span></span><button class="share-button" id="shareButton" type="button" hidden>Share</button><button class="revoke-share-button" id="revokeShareButton" type="button" hidden>Revoke share</button><button class="theme-toggle" id="themeToggle" type="button" aria-pressed="false">Dark mode</button><button class="profile-toggle" id="profileToggle" type="button">Profile</button><button class="auth-button" id="authToggle" type="button">Sign in</button></div>
     </header>
 
     <div class="auth-panel" id="authPanel" hidden>
@@ -35,6 +35,8 @@
         <p class="intro-copy">Track species, dates, locations, notes, and photos.</p>
         <div class="intro-rule"></div>
         <dl class="journal-stats"><div><dt id="speciesCount">0</dt><dd>species</dd></div><div><dt id="placeCount">0</dt><dd>places</dd></div><div><dt id="photoCount">0</dt><dd>photos</dd></div></dl>
+
+        <button class="profile-launch" id="profileLaunch" type="button">Open observer profile <span>↗</span></button>
 
         <section class="lookup-block" aria-labelledby="lookupTitle">
           <div class="block-label">ONLINE LOOKUP</div>
@@ -77,6 +79,34 @@
         <div class="data-actions"><button class="data-button" id="exportJsonButton" type="button">Export JSON</button><button class="data-button" id="exportCsvButton" type="button">Export CSV</button><button class="data-button" id="importButton" type="button">Import JSON</button><input id="importInput" type="file" accept="application/json,.json" hidden /></div>
         <div class="entries-list" id="entriesList"></div>
         <div class="entries-empty" id="entriesEmpty"><h3>No sightings yet.</h3><p>Sign in to load or add sightings.</p></div>
+      </section>
+    </main>
+
+    <main class="profile-page" id="profilePage" hidden role="dialog" aria-modal="true" aria-labelledby="profilePageTitle">
+      <div class="profile-page-backdrop" data-profile-close aria-hidden="true"></div>
+      <section class="profile-page-shell">
+        <div class="profile-page-topbar"><div class="profile-page-kicker">FLOCKBOOK / FIELD PACK</div><button class="profile-back" id="profileBack" type="button">Close profile ×</button></div>
+        <div class="profile-page-heading">
+          <div><div class="block-label">PERSONAL FIELD RECORD</div><h1 id="profilePageTitle">Field profile</h1><p id="profilePageSubtitle">A living index of the birds, places, and days that make up this notebook.</p></div>
+          <div class="profile-page-stamp"><strong id="profilePagePinCount">0 / 4</strong><span>PIN SLOTS</span></div>
+        </div>
+        <div class="profile-page-stats" aria-label="Profile statistics">
+          <div><strong id="profilePageEntries">0</strong><span>entries</span></div><div><strong id="profilePageSpecies">0</strong><span>species</span></div><div><strong id="profilePagePlaces">0</strong><span>places</span></div><div><strong id="profilePageDays">0</strong><span>field days</span></div><div><strong id="profilePagePhotos">0</strong><span>photos</span></div><div><strong id="profilePageFamilies">0</strong><span>families</span></div>
+        </div>
+        <section class="profile-page-section" aria-labelledby="pinnedBirdsTitle">
+          <div class="profile-page-section-heading"><div><div class="block-label">PINNED BIRDS</div><h2 id="pinnedBirdsTitle">Field party</h2></div><div class="profile-page-section-actions"><span id="profilePagePinnedLabel">Choose up to four</span><button class="profile-add-button" id="profileAddButton" type="button" aria-controls="profilePicker" aria-expanded="false">Pin a bird</button></div></div>
+          <div class="profile-page-favorites" id="profileFavoriteGrid"></div>
+          <p class="profile-page-empty" id="profileFavoriteEmpty">Pin birds from the species collection to make this page yours.</p>
+          <div class="profile-picker" id="profilePicker" hidden>
+            <div class="profile-picker-heading"><span class="block-label">SELECT FROM COLLECTION</span><button class="profile-picker-close" id="profilePickerClose" type="button">Done</button></div>
+            <div class="profile-picker-grid" id="profilePickerGrid"></div>
+            <p class="profile-picker-empty" id="profilePickerEmpty" hidden>All available birds are already pinned.</p>
+          </div>
+        </section>
+        <section class="profile-page-highlights" aria-labelledby="profileHighlightsTitle">
+          <div class="profile-page-section-heading"><div><div class="block-label">FIELD DATA</div><h2 id="profileHighlightsTitle">Notebook stats</h2></div></div>
+          <div class="profile-highlight-grid"><div><span>Latest entry</span><strong id="profileLatestEntry">—</strong></div><div><span>Most visited</span><strong id="profileTopPlace">—</strong></div><div><span>Leading family</span><strong id="profileTopFamily">—</strong></div><div><span>Collection began</span><strong id="profileEarliestEntry">—</strong></div></div>
+        </section>
       </section>
     </main>
 
