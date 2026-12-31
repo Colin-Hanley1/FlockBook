@@ -4,6 +4,7 @@ const PHOTO_OVERRIDES_KEY = "flockbook-photo-overrides-v2";
 const LEGACY_LOCAL_SIGHTINGS_KEY = "flockbook-local-sightings-v1";
 const LEGACY_PHOTO_OVERRIDES_KEY = "flockbook-photo-overrides-v1";
 const ANONYMOUS_SCOPE = "anonymous";
+const NETWORK_TIMEOUT_MS = 10000;
 const SIGHTING_SELECT = "id, client_id, species, scientific_name, family_name, seen_on, location, notes, photo_path, share_photo_path, created_at";
 
 const state = {
@@ -56,6 +57,14 @@ function escapeHtml(value = "") {
 
 function randomId() {
   return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function withTimeout(promise, milliseconds = NETWORK_TIMEOUT_MS, message = "Request timed out") {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = window.setTimeout(() => reject(new Error(message)), milliseconds);
+  });
+  return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timer));
 }
 
 function readStoredJson(key, fallback) {
@@ -212,7 +221,11 @@ async function photoUrlForRow(row, photoOverrides) {
   if (state.sharedView) return "";
   if (!row.photo_path) return "";
   try {
-    const signed = await state.client.storage.from(config.storageBucket || "field-photos").createSignedUrl(row.photo_path, 60 * 60);
+    const signed = await withTimeout(
+      state.client.storage.from(config.storageBucket || "field-photos").createSignedUrl(row.photo_path, 60 * 60),
+      NETWORK_TIMEOUT_MS,
+      "Photo request timed out"
+    );
     return signed.error ? "" : (signed.data?.signedUrl || "");
   } catch (error) {
     return "";
@@ -464,8 +477,16 @@ function safeFileName(value, fallback = "photo.jpg") {
 
 async function loadOwnerShareToken() {
   if (!state.client || !state.user || state.sharedView) return "";
-  const { data, error } = await state.client.from("collection_shares").select("share_token").eq("user_id", state.user.id).maybeSingle();
-  if (!error) state.ownerShareToken = data?.share_token || "";
+  try {
+    const { data, error } = await withTimeout(
+      state.client.from("collection_shares").select("share_token").eq("user_id", state.user.id).maybeSingle(),
+      NETWORK_TIMEOUT_MS,
+      "Share settings request timed out"
+    );
+    if (!error) state.ownerShareToken = data?.share_token || "";
+  } catch (error) {
+    // Sharing is optional; do not block the journal if this request is unavailable.
+  }
   return state.ownerShareToken;
 }
 
@@ -632,7 +653,20 @@ async function loadSharedSightings() {
     return;
   }
   setConnection("loading shared list", "syncing");
-  const { data, error } = await state.client.rpc("get_shared_sightings", { p_share_token: state.shareToken });
+  let result;
+  try {
+    result = await withTimeout(
+      state.client.rpc("get_shared_sightings", { p_share_token: state.shareToken }),
+      NETWORK_TIMEOUT_MS,
+      "Shared list request timed out"
+    );
+  } catch (requestError) {
+    setConnection("shared list unavailable", "error");
+    setEmptyState("Couldn’t open this shared list.", requestError.message || "The service did not respond. Try Refresh.");
+    renderEntries();
+    return;
+  }
+  const { data, error } = result;
   if (error) {
     setConnection("shared list unavailable", "error");
     setEmptyState("Couldn’t open this shared list.", "The link may be invalid, revoked, or temporarily unavailable.");
@@ -881,16 +915,33 @@ async function loadSightingsInternal(userId) {
   await loadOwnerShareToken();
   if (state.user?.id !== userId) return;
   setConnection("syncing journal", "syncing");
-  const { data, error } = await state.client.from("sightings").select(SIGHTING_SELECT).order("seen_on", { ascending: false }).order("created_at", { ascending: false });
+  let result;
+  try {
+    result = await withTimeout(
+      state.client.from("sightings").select(SIGHTING_SELECT).order("seen_on", { ascending: false }).order("created_at", { ascending: false }),
+      NETWORK_TIMEOUT_MS,
+      "Journal request timed out"
+    );
+  } catch (requestError) {
+    state.offline = true;
+    state.sightings = localRowsForView();
+    setConnection("journal unavailable", "error");
+    setEmptyState("Couldn’t sync the journal.", requestError.message || "The service did not respond. Check your connection and try Refresh.");
+    renderAuthPanel();
+    renderEntries();
+    showToast("Journal request timed out — working locally");
+    return;
+  }
+  const { data, error } = result;
   if (state.user?.id !== userId) return;
   if (error) {
     state.offline = true;
     state.sightings = localRowsForView();
     setConnection("offline journal", "offline");
-    setEmptyState("Working offline.", "Your local sightings are safe. Refresh when the service is available.");
+    setEmptyState("Working offline.", error.message || "Your local sightings are safe. Refresh when the service is available.");
     renderAuthPanel();
     renderEntries();
-    showToast("Service unavailable — working locally");
+    showToast(error.message ? `Service error — ${error.message}` : "Service unavailable — working locally");
     return;
   }
 
