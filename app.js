@@ -30,6 +30,7 @@ const state = {
   ownerShareToken: "",
   loadPromise: null,
   loadUserId: "",
+  backgroundSyncPromise: null,
   anonymousImportOffered: false,
   modalReturnFocus: null,
   lookupTimer: null,
@@ -65,6 +66,21 @@ function withTimeout(promise, milliseconds = NETWORK_TIMEOUT_MS, message = "Requ
     timer = window.setTimeout(() => reject(new Error(message)), milliseconds);
   });
   return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timer));
+}
+
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (true) {
+      const index = nextIndex;
+      nextIndex += 1;
+      if (index >= items.length) return;
+      results[index] = await mapper(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
 }
 
 function readStoredJson(key, fallback) {
@@ -232,9 +248,9 @@ async function photoUrlForRow(row, photoOverrides) {
   }
 }
 
-async function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
-  const image = await photoUrlForRow(row, photoOverrides);
+async function normalizeRow(row, photoOverrides = readPhotoOverrides(), options = {}) {
   const override = state.sharedView ? null : photoOverrides[row.id];
+  const image = override?.dataUrl || (options.deferRemotePhotos ? "" : await photoUrlForRow(row, photoOverrides));
   return {
     id: row.id,
     clientId: row.client_id || "",
@@ -246,7 +262,7 @@ async function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
     note: row.notes || "",
     photoPath: row.photo_path || "",
     sharePhotoPath: row.share_photo_path || "",
-    image: override?.dataUrl || image,
+    image,
     photoDataUrl: override?.dataUrl || "",
     photoName: override?.photoName || "",
     pendingPhotoSync: Boolean(override),
@@ -255,8 +271,22 @@ async function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
   };
 }
 
-async function normalizeRows(rows, photoOverrides = readPhotoOverrides()) {
-  return Promise.all((rows || []).map(row => normalizeRow(row, photoOverrides)));
+async function normalizeRows(rows, photoOverrides = readPhotoOverrides(), options = {}) {
+  return Promise.all((rows || []).map(row => normalizeRow(row, photoOverrides, options)));
+}
+
+async function hydrateRemotePhotos(userId, photoOverrides = readPhotoOverrides()) {
+  if (!state.client || !state.user || state.user.id !== userId) return;
+  const items = state.sightings.filter(item => !item.localOnly && item.photoPath && !item.image);
+  const hydrated = await mapWithConcurrency(items, 4, async item => ({
+    id: item.id,
+    image: await photoUrlForRow({ id: item.id, photo_path: item.photoPath }, photoOverrides)
+  }));
+  if (state.user?.id !== userId) return;
+  const images = new Map(hydrated.filter(item => item.image).map(item => [item.id, item.image]));
+  if (!images.size) return;
+  state.sightings = state.sightings.map(item => images.has(item.id) ? { ...item, image: images.get(item.id) } : item);
+  renderEntries();
 }
 
 function setEmptyState(title, message) {
@@ -537,17 +567,20 @@ async function syncSharedPhotoForRow(item, oldSharePhotoPath = item?.sharePhotoP
 
 async function syncMissingSharedPhotos() {
   if (!state.ownerShareToken) return 0;
-  let errors = 0;
-  for (const item of state.sightings.filter(sighting => !sighting.localOnly && sighting.photoPath && !sighting.sharePhotoPath && !sighting.pendingPhotoSync)) {
+  const items = state.sightings.filter(sighting => !sighting.localOnly && sighting.photoPath && !sighting.sharePhotoPath && !sighting.pendingPhotoSync);
+  const results = await mapWithConcurrency(items, 3, async item => {
     try {
-      const sharedRow = await syncSharedPhotoForRow(item);
-      const normalized = await normalizeRow(sharedRow);
-      state.sightings = state.sightings.map(sighting => sighting.id === item.id ? normalized : sighting);
+      const sharedRow = await withTimeout(syncSharedPhotoForRow(item), NETWORK_TIMEOUT_MS * 2, "Shared photo sync timed out");
+      return { id: item.id, sharePhotoPath: sharedRow.share_photo_path || "", error: false };
     } catch (error) {
-      errors += 1;
+      return { id: item.id, sharePhotoPath: "", error: true };
     }
+  });
+  const updates = new Map(results.filter(result => result.sharePhotoPath).map(result => [result.id, result.sharePhotoPath]));
+  if (updates.size) {
+    state.sightings = state.sightings.map(item => updates.has(item.id) ? { ...item, sharePhotoPath: updates.get(item.id) } : item);
   }
-  return errors;
+  return results.filter(result => result.error).length;
 }
 
 async function replacePhoto(id, file) {
@@ -880,6 +913,36 @@ async function syncPhotoOverrides() {
   return firstError;
 }
 
+async function completeBackgroundJournalSync(userId, photoOverrides, ownerSharePromise) {
+  if (!state.client || !state.user || state.user.id !== userId || state.offline) return;
+  try {
+    const localSync = await syncLocalSightings(userId);
+    if (state.user?.id !== userId || state.offline) return;
+    state.sightings = [
+      ...state.sightings.filter(item => !item.localOnly),
+      ...localSync.synced,
+      ...localRowsForView()
+    ];
+    renderEntries();
+
+    const photoSyncError = await syncPhotoOverrides();
+    if (state.user?.id !== userId || state.offline) return;
+    if (ownerSharePromise) await ownerSharePromise;
+    if (state.user?.id !== userId || state.offline) return;
+    const sharePhotoErrors = await syncMissingSharedPhotos();
+    if (state.user?.id !== userId || state.offline) return;
+    await hydrateRemotePhotos(userId, photoOverrides);
+
+    if (localSync.synced.length) {
+      showToast(`${localSync.synced.length} offline ${localSync.synced.length === 1 ? "sighting" : "sightings"} synced`);
+    } else if (localSync.error || photoSyncError || sharePhotoErrors) {
+      showToast("Some local changes or shared photos are still queued");
+    }
+  } catch (error) {
+    if (state.user?.id === userId && !state.offline) showToast("Some local changes are still queued");
+  }
+}
+
 async function loadSightings() {
   const requestedUserId = state.user?.id || "";
   if (state.loadPromise) {
@@ -912,8 +975,7 @@ async function loadSightingsInternal(userId) {
   }
 
   if (state.user.id !== userId) return;
-  await loadOwnerShareToken();
-  if (state.user?.id !== userId) return;
+  const ownerSharePromise = loadOwnerShareToken();
   setConnection("syncing journal", "syncing");
   let result;
   try {
@@ -947,21 +1009,19 @@ async function loadSightingsInternal(userId) {
 
   state.offline = false;
   const photoOverrides = readPhotoOverrides();
-  state.sightings = await normalizeRows(data || [], photoOverrides);
+  state.sightings = [
+    ...(await normalizeRows(data || [], photoOverrides, { deferRemotePhotos: true })),
+    ...localRowsForView()
+  ];
   if (state.user?.id !== userId) return;
-  const localSync = await syncLocalSightings(userId);
-  if (state.user?.id !== userId) return;
-  state.sightings.push(...localSync.synced);
-  const photoSyncError = await syncPhotoOverrides();
-  if (state.user?.id !== userId) return;
-  const sharePhotoErrors = await syncMissingSharedPhotos();
-  if (state.user?.id !== userId) return;
-  state.sightings.push(...localRowsForView());
   setConnection("synced", "ready");
   renderAuthPanel();
   renderEntries();
-  if (localSync.synced.length) showToast(`${localSync.synced.length} offline ${localSync.synced.length === 1 ? "sighting" : "sightings"} synced`);
-  else if (localSync.error || photoSyncError || sharePhotoErrors) showToast("Some local changes or shared photos are still queued");
+  const backgroundSync = completeBackgroundJournalSync(userId, photoOverrides, ownerSharePromise);
+  state.backgroundSyncPromise = backgroundSync;
+  backgroundSync.finally(() => {
+    if (state.backgroundSyncPromise === backgroundSync) state.backgroundSyncPromise = null;
+  });
 }
 
 function renderAuthPanel() {
