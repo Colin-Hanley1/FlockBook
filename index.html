@@ -18,13 +18,13 @@
         <span class="brand-bird" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M7 22.8C11.2 12 21.6 9.2 29.7 13.1c4.6 2.2 5.4 7.6 1.5 10.8-3.6 2.9-9.2 1.2-11.9-1.8C16.7 19.3 12.3 18.9 7 22.8Z" fill="currentColor"/><path d="m8.4 23.6 12.7 5.9M28.6 14.1l4.2-4.3M30.7 19.2H36" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
         <span><strong>flockbook</strong><small>bird life list</small></span>
       </a>
-      <div class="header-actions"><span class="connection-status" id="connectionStatus"><i></i><span>checking connection</span></span><button class="share-button" id="shareButton" type="button" hidden>Share</button><button class="auth-button" id="authToggle" type="button">Sign in</button></div>
+      <div class="header-actions"><span class="connection-status" id="connectionStatus"><i></i><span>checking connection</span></span><button class="share-button" id="shareButton" type="button" hidden>Share</button><button class="revoke-share-button" id="revokeShareButton" type="button" hidden>Revoke share</button><button class="auth-button" id="authToggle" type="button">Sign in</button></div>
     </header>
 
     <div class="auth-panel" id="authPanel" hidden>
       <div class="auth-copy"><span class="mini-label">ACCOUNT</span><strong id="authHeading">Sign in with email + password</strong><p id="authMessage">Your sightings and photos sync to Supabase, with local storage when offline.</p></div>
       <form id="authForm" class="auth-form"><div class="auth-fields"><label for="authEmail">Email address<input id="authEmail" type="email" autocomplete="email" placeholder="you@example.com" required /></label><label for="authPassword">Password<input id="authPassword" type="password" autocomplete="current-password" placeholder="at least 6 characters" minlength="6" required /></label></div><div class="auth-form-actions"><button class="small-button" id="authSubmit" type="submit">Sign in</button><button class="auth-mode-toggle" id="authModeToggle" type="button">Create account</button></div></form>
-      <button class="signout-button" id="signoutButton" type="button" hidden>Sign out</button>
+      <button class="signout-button" id="signoutButton" type="button" hidden>Sign out</button><button class="auth-mode-toggle import-local-button" id="importLocalButton" type="button" hidden>Sync on-device entries</button>
     </div>
 
     <main class="journal-shell" id="top">
@@ -50,7 +50,7 @@
         <div class="entries-heading"><div><div class="block-label">SIGHTINGS</div><h2 id="entriesTitle">Recent sightings <span id="entryCount">0</span></h2></div><button class="refresh-button" id="refreshButton" type="button" aria-label="Refresh sightings">Refresh</button></div>
 
         <form class="entry-form" id="sightingForm">
-          <div class="form-heading"><div><div class="block-label">ADD SIGHTING</div><h3>New sighting</h3></div><span class="form-date" id="formDateLabel">TODAY</span></div>
+          <div class="form-heading"><div><div class="block-label" id="formModeLabel">ADD SIGHTING</div><h3 id="formHeading">New sighting</h3></div><span class="form-date" id="formDateLabel">TODAY</span></div>
           <div class="form-grid">
             <label class="field field-wide"><span>Common name <b>*</b></span><div class="bird-input"><input id="birdName" name="birdName" type="text" autocomplete="off" placeholder="Common name" required /><span></span></div><div class="form-suggestions" id="formSuggestions" hidden></div></label>
             <label class="field"><span>Scientific name</span><input id="scientificName" name="scientificName" type="text" placeholder="Optional" /></label>
@@ -61,7 +61,7 @@
             <label class="photo-field" for="photoInput"><span class="upload-mark">+</span><span><strong>Photo</strong><small>Stored in Supabase Storage</small></span><input id="photoInput" name="photo" type="file" accept="image/*" /></label>
             <div class="photo-preview" id="photoPreview" hidden><img id="previewImage" alt="Selected photo preview" /><button id="removePhoto" type="button">Remove</button></div>
           </div>
-          <div class="form-footer"><span class="required-note"><b>*</b> required</span><button class="save-button" type="submit">Save sighting</button></div>
+          <div class="form-footer"><span class="required-note"><b>*</b> required</span><div class="form-actions"><button class="cancel-edit-button" id="cancelEdit" type="button" hidden>Cancel edit</button><button class="save-button" type="submit">Save sighting</button></div></div>
         </form>
 
         <section class="species-section" aria-labelledby="speciesTitle">
@@ -72,7 +72,8 @@
           </div>
         </section>
 
-        <div class="entries-toolbar"><label class="entries-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="listSearch" type="search" placeholder="Search sightings" /></label><div class="toolbar-actions"><label class="family-filter" for="familyFilter"><span>Family</span><select id="familyFilter"><option value="all">All families</option></select></label><label class="sort-control" for="sortSelect"><span>Sort</span><select id="sortSelect"><option value="date-desc">Newest</option><option value="date-asc">Oldest</option><option value="name-asc">A–Z</option></select></label></div></div>
+        <div class="entries-toolbar"><label class="entries-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4 4"/></svg><input id="listSearch" type="search" placeholder="Search sightings" /></label><div class="toolbar-actions"><label class="family-filter" for="familyFilter"><span>Family</span><select id="familyFilter"><option value="all">All families</option></select></label><label class="filter-control" for="yearFilter"><span>Year</span><select id="yearFilter"><option value="all">All years</option></select></label><label class="filter-control" for="locationFilter"><span>Location</span><select id="locationFilter"><option value="all">All locations</option></select></label><button class="first-only-button" id="firstOnlyButton" type="button" aria-pressed="false">First sightings</button><label class="sort-control" for="sortSelect"><span>Sort</span><select id="sortSelect"><option value="date-desc">Newest</option><option value="date-asc">Oldest</option><option value="name-asc">A–Z</option></select></label></div></div>
+        <div class="data-actions"><button class="data-button" id="exportJsonButton" type="button">Export JSON</button><button class="data-button" id="exportCsvButton" type="button">Export CSV</button><button class="data-button" id="importButton" type="button">Import JSON</button><input id="importInput" type="file" accept="application/json,.json" hidden /></div>
         <div class="entries-list" id="entriesList"></div>
         <div class="entries-empty" id="entriesEmpty"><h3>No sightings yet.</h3><p>Sign in to load or add sightings.</p></div>
       </section>

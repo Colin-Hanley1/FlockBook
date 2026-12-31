@@ -1,6 +1,10 @@
 const config = window.FLOCKBOOK_CONFIG || {};
-const LOCAL_SIGHTINGS_KEY = "flockbook-local-sightings-v1";
-const PHOTO_OVERRIDES_KEY = "flockbook-photo-overrides-v1";
+const LOCAL_SIGHTINGS_KEY = "flockbook-local-sightings-v2";
+const PHOTO_OVERRIDES_KEY = "flockbook-photo-overrides-v2";
+const LEGACY_LOCAL_SIGHTINGS_KEY = "flockbook-local-sightings-v1";
+const LEGACY_PHOTO_OVERRIDES_KEY = "flockbook-photo-overrides-v1";
+const ANONYMOUS_SCOPE = "anonymous";
+const SIGHTING_SELECT = "id, client_id, species, scientific_name, family_name, seen_on, location, notes, photo_path, share_photo_path, created_at";
 
 const state = {
   client: null,
@@ -12,12 +16,21 @@ const state = {
   speciesExpanded: false,
   speciesFilter: "all",
   familyFilter: "all",
+  yearFilter: "all",
+  locationFilter: "all",
+  firstOnly: false,
   sort: "date-desc",
   search: "",
   photoFile: null,
   previewDataUrl: "",
   photoDataPromise: null,
   authMode: "signin",
+  editingId: "",
+  ownerShareToken: "",
+  loadPromise: null,
+  loadUserId: "",
+  anonymousImportOffered: false,
+  modalReturnFocus: null,
   lookupTimer: null,
   lookupController: null
 };
@@ -63,22 +76,53 @@ function writeStoredJson(key, value) {
   }
 }
 
-function readLocalSightings() {
-  const rows = readStoredJson(LOCAL_SIGHTINGS_KEY, []);
+function storageScope() {
+  return state.user?.id || ANONYMOUS_SCOPE;
+}
+
+function scopedStorageKey(baseKey, scope = storageScope()) {
+  return `${baseKey}:${encodeURIComponent(scope)}`;
+}
+
+function migrateLegacyAnonymousStorage() {
+  const localKey = scopedStorageKey(LOCAL_SIGHTINGS_KEY, ANONYMOUS_SCOPE);
+  const photoKey = scopedStorageKey(PHOTO_OVERRIDES_KEY, ANONYMOUS_SCOPE);
+  try {
+    const localRows = window.localStorage.getItem(localKey);
+    const legacyRows = window.localStorage.getItem(LEGACY_LOCAL_SIGHTINGS_KEY);
+    if (!localRows && legacyRows) {
+      window.localStorage.setItem(localKey, legacyRows);
+      window.localStorage.removeItem(LEGACY_LOCAL_SIGHTINGS_KEY);
+    }
+    const photoOverrides = window.localStorage.getItem(photoKey);
+    const legacyOverrides = window.localStorage.getItem(LEGACY_PHOTO_OVERRIDES_KEY);
+    if (!photoOverrides && legacyOverrides) {
+      window.localStorage.setItem(photoKey, legacyOverrides);
+      window.localStorage.removeItem(LEGACY_PHOTO_OVERRIDES_KEY);
+    }
+  } catch (error) {
+    // Keep legacy values if storage is temporarily unavailable.
+  }
+}
+
+function readLocalSightings(scope = storageScope()) {
+  if (scope === ANONYMOUS_SCOPE) migrateLegacyAnonymousStorage();
+  const rows = readStoredJson(scopedStorageKey(LOCAL_SIGHTINGS_KEY, scope), []);
   return Array.isArray(rows) ? rows.filter(row => row?.id && row?.species) : [];
 }
 
-function writeLocalSightings(rows) {
-  return writeStoredJson(LOCAL_SIGHTINGS_KEY, rows);
+function writeLocalSightings(rows, scope = storageScope()) {
+  return writeStoredJson(scopedStorageKey(LOCAL_SIGHTINGS_KEY, scope), rows);
 }
 
-function readPhotoOverrides() {
-  const overrides = readStoredJson(PHOTO_OVERRIDES_KEY, {});
+function readPhotoOverrides(scope = storageScope()) {
+  if (scope === ANONYMOUS_SCOPE) migrateLegacyAnonymousStorage();
+  const overrides = readStoredJson(scopedStorageKey(PHOTO_OVERRIDES_KEY, scope), {});
   return overrides && typeof overrides === "object" && !Array.isArray(overrides) ? overrides : {};
 }
 
-function writePhotoOverrides(overrides) {
-  return writeStoredJson(PHOTO_OVERRIDES_KEY, overrides);
+function writePhotoOverrides(overrides, scope = storageScope()) {
+  return writeStoredJson(scopedStorageKey(PHOTO_OVERRIDES_KEY, scope), overrides);
 }
 
 function readFileAsDataUrl(file) {
@@ -121,6 +165,7 @@ async function dataUrlToBlob(dataUrl) {
 function normalizeLocalRow(row) {
   return {
     id: row.id,
+    clientId: row.clientId || row.id,
     species: row.species,
     scientific: row.scientific || "",
     date: row.date,
@@ -141,6 +186,10 @@ function localRowsForView() {
   return readLocalSightings().map(normalizeLocalRow);
 }
 
+function anonymousPendingCount() {
+  return readLocalSightings(ANONYMOUS_SCOPE).length + Object.keys(readPhotoOverrides(ANONYMOUS_SCOPE)).length;
+}
+
 function formatDate(dateString) {
   if (!dateString) return "—";
   const [year, month, day] = dateString.split("-").map(Number);
@@ -153,14 +202,29 @@ function monthLabel(dateString) {
   return { month: new Intl.DateTimeFormat("en", { month: "short" }).format(new Date(2024, month - 1, 1)).toUpperCase(), day };
 }
 
-function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
-  let image = "";
-  if (row.photo_path && state.client) {
-    image = state.client.storage.from(config.storageBucket || "field-photos").getPublicUrl(row.photo_path).data.publicUrl;
+async function photoUrlForRow(row, photoOverrides) {
+  const override = state.sharedView ? null : photoOverrides[row.id];
+  if (override?.dataUrl) return override.dataUrl;
+  if (!state.client) return "";
+  if (state.sharedView && row.share_photo_path) {
+    return state.client.storage.from(config.shareStorageBucket || "field-share-photos").getPublicUrl(row.share_photo_path).data.publicUrl;
   }
-  const override = photoOverrides[row.id];
+  if (state.sharedView) return "";
+  if (!row.photo_path) return "";
+  try {
+    const signed = await state.client.storage.from(config.storageBucket || "field-photos").createSignedUrl(row.photo_path, 60 * 60);
+    return signed.error ? "" : (signed.data?.signedUrl || "");
+  } catch (error) {
+    return "";
+  }
+}
+
+async function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
+  const image = await photoUrlForRow(row, photoOverrides);
+  const override = state.sharedView ? null : photoOverrides[row.id];
   return {
     id: row.id,
+    clientId: row.client_id || "",
     species: row.species,
     scientific: row.scientific_name || "",
     date: row.seen_on,
@@ -168,6 +232,7 @@ function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
     family: row.family_name || "",
     note: row.notes || "",
     photoPath: row.photo_path || "",
+    sharePhotoPath: row.share_photo_path || "",
     image: override?.dataUrl || image,
     photoDataUrl: override?.dataUrl || "",
     photoName: override?.photoName || "",
@@ -175,6 +240,10 @@ function normalizeRow(row, photoOverrides = readPhotoOverrides()) {
     localOnly: false,
     createdAt: row.created_at || ""
   };
+}
+
+async function normalizeRows(rows, photoOverrides = readPhotoOverrides()) {
+  return Promise.all((rows || []).map(row => normalizeRow(row, photoOverrides)));
 }
 
 function setEmptyState(title, message) {
@@ -191,15 +260,31 @@ function updateStats() {
   $("#entryCount").textContent = state.sightings.length;
 }
 
+function firstDateBySpecies() {
+  const dates = new Map();
+  state.sightings.forEach(item => {
+    const key = item.species.trim().toLowerCase();
+    const date = item.date || "";
+    if (!dates.has(key) || date < dates.get(key)) dates.set(key, date);
+  });
+  return dates;
+}
+
 function visibleSightings() {
   const query = state.search.trim().toLowerCase();
+  const firstDates = firstDateBySpecies();
   const filtered = state.sightings.filter(item => {
     const itemSpecies = item.species.trim().toLowerCase();
     const itemFamily = item.family?.trim() || "__none__";
+    const itemYear = item.date?.slice(0, 4) || "__none__";
+    const itemLocation = item.location?.trim().toLowerCase() || "__none__";
     const searchText = `${item.species} ${item.scientific} ${item.family} ${item.location} ${item.note}`.toLowerCase();
     const speciesMatch = state.speciesFilter === "all" || itemSpecies === state.speciesFilter;
     const familyMatch = state.familyFilter === "all" || itemFamily === state.familyFilter;
-    return speciesMatch && familyMatch && (!query || searchText.includes(query));
+    const yearMatch = state.yearFilter === "all" || itemYear === state.yearFilter;
+    const locationMatch = state.locationFilter === "all" || itemLocation === state.locationFilter;
+    const firstMatch = !state.firstOnly || firstDates.get(itemSpecies) === item.date;
+    return speciesMatch && familyMatch && yearMatch && locationMatch && firstMatch && (!query || searchText.includes(query));
   });
   return filtered.sort((first, second) => {
     if (state.sort === "name-asc") return first.species.localeCompare(second.species, undefined, { sensitivity: "base" });
@@ -270,6 +355,10 @@ function renderEntries() {
   const empty = $("#entriesEmpty");
   renderSpeciesIndex();
   renderFamilyFilter();
+  renderYearFilter();
+  renderLocationFilter();
+  $("#firstOnlyButton").classList.toggle("active", state.firstOnly);
+  $("#firstOnlyButton").setAttribute("aria-pressed", String(state.firstOnly));
   const items = visibleSightings();
 
   list.innerHTML = items.map((item, index) => {
@@ -277,13 +366,13 @@ function renderEntries() {
     const photoAction = state.sharedView ? "" : `<button class="photo-action" data-replace-id="${escapeHtml(item.id)}" type="button">${item.image ? "Replace" : "Add photo"}</button>`;
     const localTag = item.localOnly ? '<span class="local-tag">ON DEVICE</span>' : (item.pendingPhotoSync ? '<span class="local-tag">PHOTO QUEUED</span>' : "");
     const photo = item.image
-      ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" loading="lazy" />${photoAction}</div>`
+      ? `<div class="entry-photo"><img class="entry-image" src="${escapeHtml(item.image)}" alt="${escapeHtml(item.species)}" tabindex="0" role="button" aria-label="Enlarge photo of ${escapeHtml(item.species)}" loading="lazy" />${photoAction}</div>`
       : `<div class="entry-photo"><div class="photo-placeholder">no photo</div>${photoAction}</div>`;
     return `<article class="entry-card" style="animation-delay:${Math.min(index * 45, 240)}ms">
       <div class="entry-date">${date.day}<span>${date.month}</span></div>
       <div class="entry-details"><div class="entry-species"><h3>${escapeHtml(item.species)}</h3>${item.scientific ? `<em>${escapeHtml(item.scientific)}</em>` : ""}</div><div class="entry-meta"><span>${escapeHtml(item.location)}</span>${item.family ? `<span class="family-tag">${escapeHtml(item.family)}</span>` : ""}${localTag}</div>${item.note ? `<p class="entry-note">“${escapeHtml(item.note)}”</p>` : ""}</div>
       ${photo}
-      ${state.sharedView ? "" : `<button class="delete-entry" data-delete-id="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.species)}">×</button>`}
+      ${state.sharedView ? "" : `<div class="entry-card-actions"><button class="edit-entry" data-edit-id="${escapeHtml(item.id)}" type="button">Edit</button><button class="delete-entry" data-delete-id="${escapeHtml(item.id)}" type="button" aria-label="Delete ${escapeHtml(item.species)}">×</button></div>`}
     </article>`;
   }).join("");
 
@@ -308,21 +397,47 @@ function renderFamilyFilter() {
   select.value = state.familyFilter;
 }
 
+function renderYearFilter() {
+  const select = $("#yearFilter");
+  const years = [...new Set(state.sightings.map(item => item.date?.slice(0, 4)).filter(Boolean))].sort((first, second) => second.localeCompare(first));
+  const options = ['<option value="all">All years</option>', ...years.map(year => `<option value="${escapeHtml(year)}">${escapeHtml(year)}</option>`)];
+  select.innerHTML = options.join("");
+  if (!["all", ...years].includes(state.yearFilter)) state.yearFilter = "all";
+  select.value = state.yearFilter;
+}
+
+function renderLocationFilter() {
+  const select = $("#locationFilter");
+  const locations = [...new Map(state.sightings.map(item => {
+    const value = item.location?.trim() || "__none__";
+    return [value.toLowerCase(), item.location?.trim() || "No location"];
+  })).entries()].sort((first, second) => first[1].localeCompare(second[1]));
+  const options = ['<option value="all">All locations</option>', ...locations.map(([value, label]) => `<option value="${escapeHtml(value)}">${escapeHtml(label)}</option>`)];
+  select.innerHTML = options.join("");
+  if (!["all", ...locations.map(([value]) => value)].includes(state.locationFilter)) state.locationFilter = "all";
+  select.value = state.locationFilter;
+}
+
 function openLightbox(image) {
+  state.modalReturnFocus = document.activeElement;
   $("#lightboxImage").src = image.currentSrc || image.src;
   $("#lightboxImage").alt = image.alt;
   $("#lightboxCaption").textContent = image.alt;
   $("#imageLightbox").hidden = false;
   document.body.style.overflow = "hidden";
+  $("#closeLightbox").focus();
 }
 
 function closeLightbox() {
   $("#imageLightbox").hidden = true;
   $("#lightboxImage").removeAttribute("src");
   document.body.style.overflow = "";
+  if (state.modalReturnFocus?.focus) state.modalReturnFocus.focus();
+  state.modalReturnFocus = null;
 }
 
 function showNewSpeciesAlert(item) {
+  state.modalReturnFocus = document.activeElement;
   clearTimeout(showToast.timeout);
   $("#toast").classList.remove("visible");
   $("#speciesAlertTitle").textContent = item.species;
@@ -338,6 +453,80 @@ function showNewSpeciesAlert(item) {
 function closeSpeciesAlert() {
   $("#speciesAlert").hidden = true;
   document.body.style.overflow = "";
+  if (state.modalReturnFocus?.focus) state.modalReturnFocus.focus();
+  state.modalReturnFocus = null;
+}
+
+function safeFileName(value, fallback = "photo.jpg") {
+  const name = String(value || fallback).toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+  return name || fallback;
+}
+
+async function loadOwnerShareToken() {
+  if (!state.client || !state.user || state.sharedView) return "";
+  const { data, error } = await state.client.from("collection_shares").select("share_token").eq("user_id", state.user.id).maybeSingle();
+  if (!error) state.ownerShareToken = data?.share_token || "";
+  return state.ownerShareToken;
+}
+
+async function findSightingByClientId(clientId, userId = state.user?.id) {
+  if (!clientId || !state.client || !userId) return null;
+  const result = await state.client.from("sightings").select(SIGHTING_SELECT).eq("user_id", userId).eq("client_id", clientId).maybeSingle();
+  return result.error ? null : result.data;
+}
+
+async function insertSighting(payload, clientId, userId = state.user?.id) {
+  const insert = await state.client.from("sightings").insert(payload).select(SIGHTING_SELECT).single();
+  if (!insert.error) return insert.data;
+  if (insert.error.code === "23505" && clientId) {
+    const existing = await findSightingByClientId(clientId, userId);
+    if (existing) return existing;
+  }
+  throw insert.error;
+}
+
+async function syncSharedPhotoForRow(item, oldSharePhotoPath = item?.sharePhotoPath || "") {
+  if (!item || item.localOnly || !state.ownerShareToken || !state.client || !state.user || state.sharedView) return item;
+  const publicBucket = state.client.storage.from(config.shareStorageBucket || "field-share-photos");
+  if (!item.photoPath) {
+    if (oldSharePhotoPath) await publicBucket.remove([oldSharePhotoPath]);
+    const update = await state.client.from("sightings").update({ share_photo_path: null }).eq("id", item.id).select(SIGHTING_SELECT).single();
+    if (update.error) throw update.error;
+    return update.data;
+  }
+
+  const fileName = safeFileName(item.photoPath.split("/").pop(), "photo.jpg");
+  const publicPath = `${state.user.id}/${state.ownerShareToken}/${item.id}-${fileName}`;
+  const privateBucket = state.client.storage.from(config.storageBucket || "field-photos");
+  const download = await privateBucket.download(item.photoPath);
+  if (download.error) throw download.error;
+  const upload = await publicBucket.upload(publicPath, download.data, { upsert: true, contentType: download.data.type || "image/jpeg" });
+  if (upload.error) throw upload.error;
+
+  try {
+    const update = await state.client.from("sightings").update({ share_photo_path: publicPath }).eq("id", item.id).select(SIGHTING_SELECT).single();
+    if (update.error) throw update.error;
+    if (oldSharePhotoPath && oldSharePhotoPath !== publicPath) await publicBucket.remove([oldSharePhotoPath]);
+    return update.data;
+  } catch (error) {
+    if (!isServiceUnavailableError(error)) await publicBucket.remove([publicPath]);
+    throw error;
+  }
+}
+
+async function syncMissingSharedPhotos() {
+  if (!state.ownerShareToken) return 0;
+  let errors = 0;
+  for (const item of state.sightings.filter(sighting => !sighting.localOnly && sighting.photoPath && !sighting.sharePhotoPath && !sighting.pendingPhotoSync)) {
+    try {
+      const sharedRow = await syncSharedPhotoForRow(item);
+      const normalized = await normalizeRow(sharedRow);
+      state.sightings = state.sightings.map(sighting => sighting.id === item.id ? normalized : sighting);
+    } catch (error) {
+      errors += 1;
+    }
+  }
+  return errors;
 }
 
 async function replacePhoto(id, file) {
@@ -367,8 +556,8 @@ async function replacePhoto(id, file) {
     return;
   }
 
-  const safeFileName = file.name.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
-  const newPath = `${state.user.id}/${randomId()}-${safeFileName}`;
+  const safeName = safeFileName(file.name);
+  const newPath = `${state.user.id}/${randomId()}-${safeName}`;
   showToast("Uploading new photo...");
 
   try {
@@ -376,10 +565,15 @@ async function replacePhoto(id, file) {
     const upload = await bucket.upload(newPath, file, { upsert: false, contentType: file.type || "image/jpeg" });
     if (upload.error) throw upload.error;
 
-    const update = await state.client.from("sightings").update({ photo_path: newPath }).eq("id", id).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
+    const update = await state.client.from("sightings").update({ photo_path: newPath }).eq("id", id).select(SIGHTING_SELECT).single();
     if (update.error) throw update.error;
 
-    const updatedItem = normalizeRow(update.data);
+    let updatedItem = await normalizeRow(update.data);
+    try {
+      if (state.ownerShareToken) updatedItem = await normalizeRow(await syncSharedPhotoForRow(updatedItem, item.sharePhotoPath));
+    } catch (shareError) {
+      showToast("Photo updated; shared copy is still pending");
+    }
     state.sightings = state.sightings.map(sighting => sighting.id === id ? updatedItem : sighting);
     renderEntries();
     let cleanupError = null;
@@ -392,7 +586,7 @@ async function replacePhoto(id, file) {
     }
     showToast(cleanupError ? "Photo updated; old file could not be removed" : "Photo updated");
   } catch (error) {
-    await state.client.storage.from(config.storageBucket || "field-photos").remove([newPath]);
+    if (!isServiceUnavailableError(error)) await state.client.storage.from(config.storageBucket || "field-photos").remove([newPath]);
     showToast(error.message || "Could not update photo");
   }
 }
@@ -425,6 +619,7 @@ function configureSharedView() {
   $("#authPanel").hidden = true;
   $("#authToggle").hidden = true;
   $("#shareButton").hidden = true;
+  $("#revokeShareButton").hidden = true;
   $("#sightingForm").hidden = true;
   $(".lookup-block").hidden = true;
 }
@@ -444,7 +639,7 @@ async function loadSharedSightings() {
     renderEntries();
     return;
   }
-  state.sightings = (data || []).map(row => normalizeRow(row));
+  state.sightings = await normalizeRows(data || []);
   setConnection("shared list", "ready");
   setEmptyState("No sightings yet.", "This shared collection has no sightings yet.");
   renderEntries();
@@ -491,30 +686,89 @@ async function createShareLink() {
     showToast(error?.message || "Could not create share link");
     return;
   }
+  state.ownerShareToken = data.share_token;
+  let photoErrors = 0;
+  for (const item of state.sightings.filter(sighting => !sighting.localOnly && sighting.photoPath)) {
+    try {
+      const sharedRow = await syncSharedPhotoForRow(item);
+      const normalized = await normalizeRow(sharedRow);
+      state.sightings = state.sightings.map(sighting => sighting.id === item.id ? normalized : sighting);
+    } catch (shareError) {
+      photoErrors += 1;
+    }
+  }
+  renderAuthPanel();
+  renderEntries();
   const url = new URL(window.location.href);
   url.searchParams.set("share", data.share_token);
   url.hash = "";
   const copied = await copyText(url.toString());
-  if (copied) showToast("Read-only share link copied");
+  if (copied) showToast(photoErrors ? "Link copied; some photos are still syncing" : "Read-only share link copied");
   else window.prompt("Copy this read-only collection link", url.toString());
 }
 
-function localInsertPayload(item, photoPath) {
+async function revokeShareLink() {
+  if (!state.client || !state.user || state.offline || !state.ownerShareToken) return;
+  if (!window.confirm("Revoke this shared life-list link?")) return;
+  const { error } = await state.client.from("collection_shares").delete().eq("user_id", state.user.id);
+  if (error) {
+    showToast(error.message || "Could not revoke sharing");
+    return;
+  }
+  const paths = state.sightings.map(item => item.sharePhotoPath).filter(Boolean);
+  let cleanupError = null;
+  if (paths.length) cleanupError = (await state.client.storage.from(config.shareStorageBucket || "field-share-photos").remove(paths))?.error || null;
+  state.ownerShareToken = "";
+  state.sightings = state.sightings.map(item => ({ ...item, sharePhotoPath: "" }));
+  renderAuthPanel();
+  renderEntries();
+  showToast(cleanupError ? "Share link revoked; some shared photos could not be removed" : "Share link revoked");
+}
+
+async function importAnonymousSightings() {
+  if (!state.user) return;
+  const anonymousRows = readLocalSightings(ANONYMOUS_SCOPE);
+  const anonymousOverrides = readPhotoOverrides(ANONYMOUS_SCOPE);
+  if (!anonymousRows.length && !Object.keys(anonymousOverrides).length) return;
+  const userRows = readLocalSightings(state.user.id);
+  const userOverrides = readPhotoOverrides(state.user.id);
+  const mergedRows = [...anonymousRows, ...userRows].filter((row, index, rows) => rows.findIndex(candidate => (candidate.clientId || candidate.id) === (row.clientId || row.id)) === index);
+  if (!writeLocalSightings(mergedRows, state.user.id)) {
+    showToast("Could not move device entries into this account");
+    return;
+  }
+  if (!writePhotoOverrides({ ...anonymousOverrides, ...userOverrides }, state.user.id)) {
+    showToast("Could not move queued photos into this account");
+    return;
+  }
+  if (!writeLocalSightings([], ANONYMOUS_SCOPE)) {
+    showToast("Entries were copied; the device queue could not be cleared");
+    return;
+  }
+  writePhotoOverrides({}, ANONYMOUS_SCOPE);
+  state.anonymousImportOffered = true;
+  await loadSightings();
+  showToast("Device entries are syncing to this account");
+}
+
+function localInsertPayload(item, photoPath, userId = state.user.id) {
   return {
-    user_id: state.user.id,
+    user_id: userId,
+    client_id: item.clientId || item.client_id || item.id,
     species: item.species,
     scientific_name: item.scientific || null,
     family_name: item.family || null,
     seen_on: item.date,
     location: item.location,
     notes: item.note || null,
-    photo_path: photoPath || null
+    photo_path: photoPath || null,
+    share_photo_path: null
   };
 }
 
-async function syncLocalSightings() {
-  const rows = readLocalSightings();
-  if (!rows.length || !state.client || !state.user) return { synced: [], error: null };
+async function syncLocalSightings(userId = state.user?.id) {
+  const rows = userId ? readLocalSightings(userId) : [];
+  if (!rows.length || !state.client || !userId) return { synced: [], error: null };
 
   const synced = [];
   const remaining = [];
@@ -525,24 +779,31 @@ async function syncLocalSightings() {
     try {
       if (row.photoDataUrl) {
         const blob = await dataUrlToBlob(row.photoDataUrl);
-        const safeFileName = String(row.photoName || "offline-photo.jpg").toLowerCase().replace(/[^a-z0-9._-]/g, "-");
-        photoPath = `${state.user.id}/${randomId()}-${safeFileName}`;
-        const upload = await bucket.upload(photoPath, blob, { upsert: false, contentType: blob.type || "image/jpeg" });
+        const fileName = safeFileName(row.photoName || "offline-photo.jpg");
+        photoPath = `${userId}/${row.clientId || row.id}-${fileName}`;
+        const upload = await bucket.upload(photoPath, blob, { upsert: true, contentType: blob.type || "image/jpeg" });
         if (upload.error) throw upload.error;
       }
 
-      const insert = await state.client.from("sightings").insert(localInsertPayload(row, photoPath)).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
-      if (insert.error) throw insert.error;
-      synced.push(normalizeRow(insert.data));
+      const inserted = await insertSighting(localInsertPayload(row, photoPath, userId), row.clientId || row.id, userId);
+      let normalized = await normalizeRow(inserted);
+      if (state.ownerShareToken && normalized.photoPath) {
+        try {
+          normalized = await normalizeRow(await syncSharedPhotoForRow(normalized));
+        } catch (shareError) {
+          // The private sighting is synced; sharing can retry on the next refresh.
+        }
+      }
+      synced.push(normalized);
     } catch (error) {
-      if (photoPath) await bucket.remove([photoPath]);
+      if (photoPath && !isServiceUnavailableError(error)) await bucket.remove([photoPath]);
       remaining.push(row, ...rows.slice(rows.indexOf(row) + 1));
-      writeLocalSightings(remaining);
+      writeLocalSightings(remaining, userId);
       return { synced, error };
     }
   }
 
-  writeLocalSightings(remaining);
+  writeLocalSightings(remaining, userId);
   return { synced, error: null };
 }
 
@@ -558,19 +819,26 @@ async function syncPhotoOverrides() {
     const override = overrides[id];
     if (!item || !override?.dataUrl) continue;
     let photoPath = "";
+    let databaseUpdated = false;
     try {
       const blob = await dataUrlToBlob(override.dataUrl);
-      const safeFileName = String(override.photoName || "offline-photo.jpg").toLowerCase().replace(/[^a-z0-9._-]/g, "-");
-      photoPath = `${state.user.id}/${randomId()}-${safeFileName}`;
-      const upload = await bucket.upload(photoPath, blob, { upsert: false, contentType: blob.type || "image/jpeg" });
+      const fileName = safeFileName(override.photoName || "offline-photo.jpg");
+      photoPath = `${state.user.id}/${id}-override-${fileName}`;
+      const upload = await bucket.upload(photoPath, blob, { upsert: true, contentType: blob.type || "image/jpeg" });
       if (upload.error) throw upload.error;
-      const update = await state.client.from("sightings").update({ photo_path: photoPath }).eq("id", id).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
+      const update = await state.client.from("sightings").update({ photo_path: photoPath }).eq("id", id).select(SIGHTING_SELECT).single();
       if (update.error) throw update.error;
+      databaseUpdated = true;
       if (item.photoPath) await bucket.remove([item.photoPath]);
+      let normalized = await normalizeRow(update.data, overrides);
+      if (state.ownerShareToken) {
+        const sharedRow = await syncSharedPhotoForRow(normalized, item.sharePhotoPath);
+        normalized = await normalizeRow(sharedRow, overrides);
+      }
       delete overrides[id];
-      state.sightings = state.sightings.map(sighting => sighting.id === id ? normalizeRow(update.data, overrides) : sighting);
+      state.sightings = state.sightings.map(sighting => sighting.id === id ? normalized : sighting);
     } catch (error) {
-      if (photoPath) await bucket.remove([photoPath]);
+      if (photoPath && !databaseUpdated && !isServiceUnavailableError(error)) await bucket.remove([photoPath]);
       firstError ||= error;
     }
   }
@@ -579,6 +847,26 @@ async function syncPhotoOverrides() {
 }
 
 async function loadSightings() {
+  const requestedUserId = state.user?.id || "";
+  if (state.loadPromise) {
+    if (state.loadUserId === requestedUserId) return state.loadPromise;
+    await state.loadPromise;
+  }
+  if ((state.user?.id || "") !== requestedUserId) return loadSightings();
+  const run = loadSightingsInternal(requestedUserId);
+  state.loadPromise = run;
+  state.loadUserId = requestedUserId;
+  try {
+    return await run;
+  } finally {
+    if (state.loadPromise === run) {
+      state.loadPromise = null;
+      state.loadUserId = "";
+    }
+  }
+}
+
+async function loadSightingsInternal(userId) {
   if (!state.client || !state.user) {
     state.sightings = localRowsForView();
     state.speciesFilter = "all";
@@ -589,8 +877,12 @@ async function loadSightings() {
     return;
   }
 
+  if (state.user.id !== userId) return;
+  await loadOwnerShareToken();
+  if (state.user?.id !== userId) return;
   setConnection("syncing journal", "syncing");
-  const { data, error } = await state.client.from("sightings").select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").order("seen_on", { ascending: false }).order("created_at", { ascending: false });
+  const { data, error } = await state.client.from("sightings").select(SIGHTING_SELECT).order("seen_on", { ascending: false }).order("created_at", { ascending: false });
+  if (state.user?.id !== userId) return;
   if (error) {
     state.offline = true;
     state.sightings = localRowsForView();
@@ -604,16 +896,21 @@ async function loadSightings() {
 
   state.offline = false;
   const photoOverrides = readPhotoOverrides();
-  state.sightings = (data || []).map(row => normalizeRow(row, photoOverrides));
-  const localSync = await syncLocalSightings();
+  state.sightings = await normalizeRows(data || [], photoOverrides);
+  if (state.user?.id !== userId) return;
+  const localSync = await syncLocalSightings(userId);
+  if (state.user?.id !== userId) return;
   state.sightings.push(...localSync.synced);
   const photoSyncError = await syncPhotoOverrides();
+  if (state.user?.id !== userId) return;
+  const sharePhotoErrors = await syncMissingSharedPhotos();
+  if (state.user?.id !== userId) return;
   state.sightings.push(...localRowsForView());
   setConnection("synced", "ready");
   renderAuthPanel();
   renderEntries();
   if (localSync.synced.length) showToast(`${localSync.synced.length} offline ${localSync.synced.length === 1 ? "sighting" : "sightings"} synced`);
-  else if (localSync.error || photoSyncError) showToast("Some local changes are still queued");
+  else if (localSync.error || photoSyncError || sharePhotoErrors) showToast("Some local changes or shared photos are still queued");
 }
 
 function renderAuthPanel() {
@@ -621,11 +918,14 @@ function renderAuthPanel() {
     $("#authPanel").hidden = true;
     $("#authToggle").hidden = true;
     $("#shareButton").hidden = true;
+    $("#revokeShareButton").hidden = true;
+    $("#importLocalButton").hidden = true;
     return;
   }
   const signedIn = Boolean(state.user);
   const configured = isConfigured();
   const creatingAccount = state.authMode === "signup";
+  const anonymousCount = signedIn ? anonymousPendingCount() : 0;
   const offlineMessage = "Sightings are being saved on this device until the service is available.";
   $("#authHeading").textContent = signedIn ? (state.offline ? "Your journal is working offline" : "Your journal is synced") : (configured && !state.offline ? (creatingAccount ? "Create your journal account" : "Sign in with email + password") : "Offline journal");
   $("#authMessage").textContent = signedIn ? (state.offline ? offlineMessage : state.user.email) : (configured && !state.offline ? (creatingAccount ? "Choose an email and password to keep your sightings private." : "Sign in to sync this journal across devices.") : offlineMessage);
@@ -634,15 +934,34 @@ function renderAuthPanel() {
   $("#authPassword").autocomplete = creatingAccount ? "new-password" : "current-password";
   $("#authSubmit").innerHTML = creatingAccount ? "Create account <span>↗</span>" : "Sign in <span>↗</span>";
   $("#authModeToggle").textContent = creatingAccount ? "Already have an account? Sign in" : "Need an account? Create one";
+  $("#importLocalButton").hidden = !anonymousCount;
+  $("#importLocalButton").textContent = `Sync ${anonymousCount} on-device ${anonymousCount === 1 ? "entry" : "entries"}`;
   $("#authToggle").textContent = signedIn ? (state.offline ? "Offline" : "Signed in") : (configured && !state.offline ? "Sign in to sync" : "Offline journal");
   $("#authToggle").hidden = false;
   $("#shareButton").hidden = !(signedIn && !state.offline);
+  $("#revokeShareButton").hidden = !(signedIn && !state.offline && state.ownerShareToken);
 }
 
 function applySession(session) {
-  state.user = session?.user || null;
+  const nextUser = session?.user || null;
+  if (!nextUser || nextUser.id !== state.user?.id) {
+    state.ownerShareToken = "";
+    state.anonymousImportOffered = false;
+    state.speciesFilter = "all";
+    state.familyFilter = "all";
+    state.yearFilter = "all";
+    state.locationFilter = "all";
+    state.firstOnly = false;
+    state.search = "";
+  }
+  state.user = nextUser;
   renderAuthPanel();
   if (state.user) {
+    if (!state.anonymousImportOffered && anonymousPendingCount()) {
+      state.anonymousImportOffered = true;
+      $("#authPanel").hidden = false;
+      showToast("On-device entries are waiting; choose whether to sync them");
+    }
     setConnection("synced", "ready");
     loadSightings();
   } else {
@@ -902,7 +1221,84 @@ function fillEntryFromLookup(item) {
   $("#birdName").focus();
 }
 
-async function saveLocalSighting(data, message = "Saved on this device") {
+function beginEdit(id) {
+  if (state.sharedView) return;
+  const item = state.sightings.find(sighting => sighting.id === id);
+  if (!item) return;
+  if (!item.localOnly && (!state.client || !state.user || state.offline)) {
+    showToast("Connect to Supabase before editing a synced entry");
+    return;
+  }
+  state.editingId = id;
+  $("#birdName").value = item.species || "";
+  $("#scientificName").value = item.scientific || "";
+  $("#seenDate").value = item.date || "";
+  $("#location").value = item.location || "";
+  $("#familyName").value = item.family || "";
+  $("#fieldNote").value = item.note || "";
+  $("#formDateLabel").textContent = formatDate(item.date).toUpperCase();
+  $("#formModeLabel").textContent = "EDIT SIGHTING";
+  $("#formHeading").textContent = "Edit sighting";
+  $("#sightingForm .save-button").textContent = "Update sighting";
+  $("#cancelEdit").hidden = false;
+  $("#photoInput").value = "";
+  $("#photoPreview").hidden = true;
+  state.photoFile = null;
+  state.previewDataUrl = "";
+  state.photoDataPromise = null;
+  $("#sightingForm").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#birdName").focus();
+}
+
+async function handleEdit(data, id, saveButton) {
+  const item = state.sightings.find(sighting => sighting.id === id);
+  if (!item) return;
+  const values = {
+    species: String(data.get("birdName") || "").trim(),
+    scientific: String(data.get("scientificName") || "").trim(),
+    date: String(data.get("seenDate") || ""),
+    location: String(data.get("location") || "").trim(),
+    family: String(data.get("familyName") || "").trim(),
+    note: String(data.get("fieldNote") || "").trim()
+  };
+  saveButton.disabled = true;
+  saveButton.textContent = "Updating...";
+  try {
+    if (item.localOnly) {
+      const rows = readLocalSightings().map(row => row.id === id ? { ...row, ...values } : row);
+      if (!writeLocalSightings(rows)) throw new Error("Could not save the edited entry on this device");
+      const updatedRow = rows.find(row => row.id === id);
+      state.sightings = state.sightings.map(sighting => sighting.id === id ? normalizeLocalRow(updatedRow) : sighting);
+      renderEntries();
+      resetForm();
+      showToast("Entry updated on this device");
+      return;
+    }
+
+    if (!state.client || !state.user || state.offline) throw new Error("Connect to Supabase before editing a synced entry");
+    const update = await state.client.from("sightings").update({
+      species: values.species,
+      scientific_name: values.scientific || null,
+      family_name: values.family || null,
+      seen_on: values.date,
+      location: values.location,
+      notes: values.note || null
+    }).eq("id", id).select(SIGHTING_SELECT).single();
+    if (update.error) throw update.error;
+    const updatedItem = await normalizeRow(update.data);
+    state.sightings = state.sightings.map(sighting => sighting.id === id ? updatedItem : sighting);
+    renderEntries();
+    resetForm();
+    showToast("Entry updated");
+  } catch (error) {
+    showToast(error.message || "Could not update entry");
+  } finally {
+    saveButton.disabled = false;
+    if (state.editingId === id) saveButton.textContent = "Update sighting";
+  }
+}
+
+async function saveLocalSighting(data, message = "Saved on this device", clientId = randomId()) {
   const species = String(data.get("birdName") || "").trim();
   const speciesKey = species.toLowerCase();
   const isNewSpecies = !state.sightings.some(item => item.species.trim().toLowerCase() === speciesKey);
@@ -915,7 +1311,8 @@ async function saveLocalSighting(data, message = "Saved on this device") {
     }
   }
   const local = {
-    id: `local-${randomId()}`,
+    id: `local-${clientId}`,
+    clientId,
     species,
     scientific: String(data.get("scientificName") || "").trim(),
     family: String(data.get("familyName") || "").trim(),
@@ -951,6 +1348,10 @@ async function handleAdd(event) {
   const form = event.currentTarget;
   const data = new FormData(form);
   const saveButton = form.querySelector(".save-button");
+  if (state.editingId) {
+    await handleEdit(data, state.editingId, saveButton);
+    return;
+  }
   if (!state.client || !state.user || state.offline) {
     saveButton.disabled = true;
     saveButton.innerHTML = "Saving locally...";
@@ -969,35 +1370,44 @@ async function handleAdd(event) {
   const speciesKey = species.toLowerCase();
   const isNewSpecies = !state.sightings.some(item => item.species.trim().toLowerCase() === speciesKey);
   let photoPath = "";
+  const clientId = randomId();
   saveButton.disabled = true;
   saveButton.innerHTML = "Saving...";
 
   try {
     if (state.photoFile) {
-      const safeFileName = state.photoFile.name.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
-      photoPath = `${state.user.id}/${randomId()}-${safeFileName}`;
-      const upload = await state.client.storage.from(config.storageBucket || "field-photos").upload(photoPath, state.photoFile, { upsert: false, contentType: state.photoFile.type || "image/jpeg" });
+      const fileName = safeFileName(state.photoFile.name);
+      photoPath = `${state.user.id}/${clientId}-${fileName}`;
+      const upload = await state.client.storage.from(config.storageBucket || "field-photos").upload(photoPath, state.photoFile, { upsert: true, contentType: state.photoFile.type || "image/jpeg" });
       if (upload.error) throw upload.error;
     }
 
-    const insert = await state.client.from("sightings").insert({ user_id: state.user.id, species, scientific_name: String(data.get("scientificName") || "").trim() || null, family_name: String(data.get("familyName") || "").trim() || null, seen_on: String(data.get("seenDate")), location: String(data.get("location") || "").trim(), notes: String(data.get("fieldNote") || "").trim() || null, photo_path: photoPath || null }).select("id, species, scientific_name, family_name, seen_on, location, notes, photo_path, created_at").single();
-    if (insert.error) throw insert.error;
-    const savedItem = normalizeRow(insert.data);
+    const inserted = await insertSighting({ user_id: state.user.id, client_id: clientId, species, scientific_name: String(data.get("scientificName") || "").trim() || null, family_name: String(data.get("familyName") || "").trim() || null, seen_on: String(data.get("seenDate")), location: String(data.get("location") || "").trim(), notes: String(data.get("fieldNote") || "").trim() || null, photo_path: photoPath || null, share_photo_path: null }, clientId, state.user.id);
+    let savedItem = await normalizeRow(inserted);
+    let sharePhotoError = null;
+    if (state.ownerShareToken && savedItem.photoPath) {
+      try {
+        savedItem = await normalizeRow(await syncSharedPhotoForRow(savedItem));
+      } catch (shareError) {
+        sharePhotoError = shareError;
+      }
+    }
     state.sightings.unshift(savedItem);
     state.speciesFilter = "all";
     state.familyFilter = "all";
     renderEntries();
     resetForm();
     if (isNewSpecies) showNewSpeciesAlert(savedItem);
-    else showToast(`${species} saved to your notebook`);
+    else showToast(sharePhotoError ? `${species} saved; shared photo is pending` : `${species} saved to your notebook`);
   } catch (error) {
-    if (photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([photoPath]);
-    if (isServiceUnavailableError(error)) {
+    const unavailable = isServiceUnavailableError(error);
+    if (photoPath && !unavailable) await state.client.storage.from(config.storageBucket || "field-photos").remove([photoPath]);
+    if (unavailable) {
       state.offline = true;
       setConnection("offline journal", "offline");
       renderAuthPanel();
       try {
-        await saveLocalSighting(data, "Service unavailable — saved locally");
+        await saveLocalSighting(data, "Service unavailable — saved locally", clientId);
       } catch (localError) {
         showToast(localError.message || "Could not save locally");
       }
@@ -1012,9 +1422,16 @@ async function handleAdd(event) {
 
 function resetForm() {
   $("#sightingForm").reset();
+  state.editingId = "";
   const today = new Date();
-  $("#seenDate").value = today.toISOString().slice(0, 10);
+  const localMonth = String(today.getMonth() + 1).padStart(2, "0");
+  const localDay = String(today.getDate()).padStart(2, "0");
+  $("#seenDate").value = `${today.getFullYear()}-${localMonth}-${localDay}`;
   $("#formDateLabel").textContent = formatDate($("#seenDate").value).toUpperCase();
+  $("#formModeLabel").textContent = "ADD SIGHTING";
+  $("#formHeading").textContent = "New sighting";
+  $("#sightingForm .save-button").textContent = "Save sighting";
+  $("#cancelEdit").hidden = true;
   $("#familyName").placeholder = "Filled from lookup";
   $("#familyName").title = "Family is filled from the iNaturalist lookup when available.";
   $("#photoPreview").hidden = true;
@@ -1042,9 +1459,94 @@ async function deleteSighting(id) {
   const { error } = await state.client.from("sightings").delete().eq("id", id);
   if (error) { showToast(error.message); return; }
   if (item.photoPath) await state.client.storage.from(config.storageBucket || "field-photos").remove([item.photoPath]);
+  if (item.sharePhotoPath) await state.client.storage.from(config.shareStorageBucket || "field-share-photos").remove([item.sharePhotoPath]);
+  const overrides = readPhotoOverrides();
+  if (overrides[id]) {
+    delete overrides[id];
+    writePhotoOverrides(overrides);
+  }
   state.sightings = state.sightings.filter(sighting => sighting.id !== id);
   renderEntries();
   showToast("Entry removed from your notebook");
+}
+
+function exportRows() {
+  return state.sightings.map(item => ({
+    species: item.species,
+    scientific: item.scientific || "",
+    family: item.family || "",
+    date: item.date || "",
+    location: item.location || "",
+    note: item.note || "",
+    createdAt: item.createdAt || ""
+  }));
+}
+
+function downloadFile(fileName, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+function exportJson() {
+  if (state.sharedView) return;
+  const payload = { version: 1, exportedAt: new Date().toISOString(), sightings: exportRows() };
+  downloadFile(`flockbook-life-list-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(payload, null, 2), "application/json");
+  showToast(`${state.sightings.length} sightings exported`);
+}
+
+function csvCell(value) {
+  return `"${String(value ?? "").replace(/"/g, '""')}"`;
+}
+
+function exportCsv() {
+  if (state.sharedView) return;
+  const headers = ["species", "scientific", "family", "date", "location", "note", "createdAt"];
+  const csv = [headers, ...exportRows().map(row => headers.map(header => row[header]))]
+    .map(row => row.map(csvCell).join(","))
+    .join("\r\n");
+  downloadFile(`flockbook-life-list-${new Date().toISOString().slice(0, 10)}.csv`, csv, "text/csv;charset=utf-8");
+  showToast(`${state.sightings.length} sightings exported`);
+}
+
+async function importJson(file) {
+  if (state.sharedView || !file) return;
+  try {
+    const payload = JSON.parse(await file.text());
+    const sourceRows = Array.isArray(payload) ? payload : payload?.sightings;
+    if (!Array.isArray(sourceRows)) throw new Error("The file does not contain a sightings list");
+    const importedRows = sourceRows.map(row => ({
+      id: `local-${randomId()}`,
+      clientId: randomId(),
+      species: String(row?.species || "").trim(),
+      scientific: String(row?.scientific || row?.scientific_name || "").trim(),
+      family: String(row?.family || row?.family_name || "").trim(),
+      date: String(row?.date || row?.seen_on || "").trim(),
+      location: String(row?.location || "").trim(),
+      note: String(row?.note || row?.notes || "").trim(),
+      photoDataUrl: "",
+      photoName: "",
+      createdAt: String(row?.createdAt || row?.created_at || new Date().toISOString())
+    })).filter(row => row.species && row.date && row.location);
+    if (!importedRows.length) throw new Error("No valid sightings were found");
+    const scope = storageScope();
+    const existingRows = readLocalSightings(scope);
+    if (!writeLocalSightings([...importedRows, ...existingRows], scope)) throw new Error("Could not save imported sightings on this device");
+    const localItems = importedRows.map(normalizeLocalRow);
+    state.sightings.unshift(...localItems);
+    renderEntries();
+    if (state.client && state.user && !state.offline) await loadSightings();
+    else showToast(`${importedRows.length} sightings imported on this device`);
+  } catch (error) {
+    showToast(error.message || "Could not import JSON");
+  } finally {
+    $("#importInput").value = "";
+  }
 }
 
 function init() {
@@ -1054,6 +1556,8 @@ function init() {
 
   $("#authToggle").addEventListener("click", openAuthPanel);
   $("#shareButton").addEventListener("click", createShareLink);
+  $("#revokeShareButton").addEventListener("click", revokeShareLink);
+  $("#importLocalButton").addEventListener("click", importAnonymousSightings);
   $("#authForm").addEventListener("submit", async event => {
     event.preventDefault();
     if (!state.client || state.offline) { showToast("Service unavailable — working locally"); return; }
@@ -1105,11 +1609,22 @@ function init() {
     }).catch(() => showToast("Could not preview photo"));
   });
   $("#removePhoto").addEventListener("click", () => { $("#photoInput").value = ""; $("#photoPreview").hidden = true; state.photoFile = null; state.previewDataUrl = ""; state.photoDataPromise = null; });
+  $("#seenDate").addEventListener("change", event => {
+    if (event.currentTarget.value) $("#formDateLabel").textContent = formatDate(event.currentTarget.value).toUpperCase();
+  });
+  $("#cancelEdit").addEventListener("click", resetForm);
   $("#sightingForm").addEventListener("submit", handleAdd);
   $("#refreshButton").addEventListener("click", retryConnection);
   $("#listSearch").addEventListener("input", event => { state.search = event.target.value; renderEntries(); });
   $("#familyFilter").addEventListener("change", event => { state.familyFilter = event.target.value; renderEntries(); });
+  $("#yearFilter").addEventListener("change", event => { state.yearFilter = event.target.value; renderEntries(); });
+  $("#locationFilter").addEventListener("change", event => { state.locationFilter = event.target.value; renderEntries(); });
+  $("#firstOnlyButton").addEventListener("click", () => { state.firstOnly = !state.firstOnly; renderEntries(); });
   $("#sortSelect").addEventListener("change", event => { state.sort = event.target.value; renderEntries(); });
+  $("#exportJsonButton").addEventListener("click", exportJson);
+  $("#exportCsvButton").addEventListener("click", exportCsv);
+  $("#importButton").addEventListener("click", () => $("#importInput").click());
+  $("#importInput").addEventListener("change", event => importJson(event.currentTarget.files?.[0]));
   $("#speciesGrid").addEventListener("click", event => {
     const card = event.target.closest("[data-species-key]");
     if (!card) return;
@@ -1122,6 +1637,8 @@ function init() {
   $("#entriesList").addEventListener("click", event => {
     const replaceButton = event.target.closest("[data-replace-id]");
     if (replaceButton) { chooseReplacementPhoto(replaceButton.dataset.replaceId); return; }
+    const editButton = event.target.closest("[data-edit-id]");
+    if (editButton) { beginEdit(editButton.dataset.editId); return; }
     const image = event.target.closest(".entry-image");
     if (image) { openLightbox(image); return; }
     const button = event.target.closest("[data-delete-id]");
@@ -1138,9 +1655,32 @@ function init() {
   });
   window.addEventListener("online", retryConnection);
   document.addEventListener("keydown", event => {
-    if (event.key !== "Escape") return;
-    if (!$("#speciesAlert").hidden) closeSpeciesAlert();
-    else if (!$("#imageLightbox").hidden) closeLightbox();
+    const dialog = !$("#speciesAlert").hidden ? $("#speciesAlert") : (!$("#imageLightbox").hidden ? $("#imageLightbox") : null);
+    if (event.key === "Escape") {
+      if (!$("#speciesAlert").hidden) closeSpeciesAlert();
+      else if (!$("#imageLightbox").hidden) closeLightbox();
+      return;
+    }
+    if (event.key === "Enter" || event.key === " ") {
+      const image = event.target.closest?.(".entry-image");
+      if (image) {
+        event.preventDefault();
+        openLightbox(image);
+        return;
+      }
+    }
+    if (event.key !== "Tab" || !dialog) return;
+    const focusable = $$('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])', dialog);
+    if (!focusable.length) return;
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
   });
   document.addEventListener("click", event => {
     if (!event.target.closest(".lookup-block")) $("#lookupSuggestions").hidden = true;
