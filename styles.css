@@ -1140,3 +1140,181 @@ body:not(.purple-theme) .profile-highlight-grid div { background: rgba(245,251,2
   .header-actions { gap: 6px; }
   .theme-toggle { padding: 8px 7px; font-size: 6px; box-shadow: 2px 2px 0 var(--ink); }
 }
+
+/* Final small-screen layout pass */
+@media (max-width: 760px) {
+  .site-header {
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    display: block;
+    padding: 12px 14px 13px;
+  }
+  .header-actions {
+    width: 100%;
+    margin-top: 11px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+  .connection-status { margin-right: auto; }
+  .share-button, .revoke-share-button, .theme-toggle, .profile-toggle, .auth-button {
+    min-height: 38px;
+    white-space: nowrap;
+  }
+
+  .auth-panel {
+    width: calc(100% - 24px);
+    max-width: none;
+    margin: 12px 12px 0;
+    padding: 12px;
+  }
+  .auth-fields { flex-direction: column; }
+
+  .journal-shell {
+    width: 100%;
+    padding: 20px 12px 44px;
+    gap: 20px;
+  }
+  .journal-intro, .journal-entries { padding: 12px; }
+  .journal-intro, .journal-entries, .entry-form, .species-section { min-width: 0; }
+  .lookup-block { margin-top: 22px; }
+  .entries-heading { align-items: flex-start; gap: 12px; }
+  .entries-heading > div { min-width: 0; }
+  .entries-heading h2 { max-width: none; }
+
+  .entry-form { margin-top: 15px; padding: 12px; }
+  .form-grid { grid-template-columns: minmax(0, 1fr); gap: 11px; }
+  .field-wide, .photo-field, .photo-preview { grid-column: auto; }
+  .form-footer { align-items: stretch; gap: 11px; }
+  .form-actions { justify-content: flex-end; }
+
+  .species-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .species-heading-actions { width: 100%; max-width: none; justify-content: flex-start; }
+  .species-grid { grid-template-columns: minmax(0, 1fr); }
+  .species-card-select { min-height: 68px; }
+  .species-favorite { width: 36px; height: 36px; top: 4px; right: 4px; }
+
+  .entries-toolbar { display: block; }
+  .entries-search { width: 100%; }
+  .toolbar-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .family-filter, .filter-control, .sort-control {
+    width: 100%;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 5px;
+  }
+  .family-filter select, .filter-control select, .sort-control select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+  .first-only-button { grid-column: 1 / -1; width: 100%; min-height: 38px; }
+  .data-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-top: 10px; }
+  .data-button { min-width: 0; min-height: 36px; }
+  .data-button:last-of-type { grid-column: 1 / -1; }
+
+  .entry-card {
+    grid-template-columns: 38px minmax(0, 1fr);
+    gap: 9px;
+    padding: 13px 0;
+  }
+  .entry-date { align-self: start; padding: 8px 3px; font-size: 22px; }
+  .entry-details, .entry-species { min-width: 0; }
+  .entry-species { display: block; padding-right: 34px; }
+  .entry-species h3 { overflow-wrap: anywhere; }
+  .entry-species em { display: block; margin-top: 4px; }
+  .entry-meta { padding-right: 34px; line-height: 1.15; }
+  .entry-note { max-width: none; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .entry-photo { grid-column: 2; width: 100%; height: clamp(104px, 31vw, 150px); margin-top: 4px; }
+  .photo-expand-button { min-height: 100%; }
+  .entry-card-actions { top: 9px; right: 0; gap: 3px; opacity: 1; transform: none; }
+  .edit-entry, .delete-entry { min-width: 34px; min-height: 34px; }
+
+  .profile-page {
+    padding: 8px;
+    overflow-y: auto;
+    place-items: stretch;
+  }
+  .profile-page-shell {
+    width: 100%;
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+    padding: 12px;
+    overflow-y: auto;
+  }
+  .profile-page-topbar { align-items: flex-start; gap: 10px; }
+  .profile-page-kicker { max-width: 58%; font-size: 6px; line-height: 1.45; }
+  .profile-back { flex: none; font-size: 6px; line-height: 1.45; }
+  .profile-page-heading { margin-top: 12px; padding: 11px; }
+  .profile-page-heading h1 { margin: 8px 0 6px; font-size: 23px; }
+  .profile-page-heading p { font-size: 16px; line-height: 1.1; }
+  .profile-page-stamp { width: 104px; margin-top: 13px; padding: 8px 6px; }
+  .profile-page-stamp strong { font-size: 20px; }
+  .profile-page-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-top: 12px;
+    padding: 5px 8px;
+  }
+  .profile-page-stats div { padding: 9px 5px; }
+  .profile-page-stats strong { font-size: 22px; }
+  .profile-page-section, .profile-page-highlights { margin-top: 12px; padding: 10px; }
+  .profile-page-section-heading { align-items: flex-start; flex-direction: column; gap: 9px; }
+  .profile-page-section-heading h2 { margin-top: 6px; font-size: 17px; }
+  .profile-page-section-actions { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+  .profile-page-section-actions > span { min-width: 0; font-size: 13px; }
+  .profile-add-button, .profile-picker-close { min-height: 34px; padding-inline: 7px; }
+  .profile-page-favorite-main { grid-template-columns: 68px minmax(0, 1fr); gap: 9px; padding: 7px 32px 7px 7px; }
+  .profile-page-favorite-photo { width: 68px; height: 64px; }
+  .profile-page-favorite-info strong { font-size: 16px; }
+  .profile-page-favorite-info em { font-size: 16px; }
+  .profile-page-favorite-info > span:last-child { font-size: 14px; }
+  .profile-picker-grid, .profile-highlight-grid { grid-template-columns: minmax(0, 1fr); }
+  .profile-picker-card { min-height: 64px; }
+
+  .image-lightbox { padding: 52px 12px 20px; }
+  .image-lightbox figure { width: 100%; max-width: 100%; }
+  .image-lightbox img { width: 100%; max-height: 72vh; }
+  .lightbox-close { top: 12px; right: 12px; min-height: 36px; }
+  .species-alert { padding: 12px; }
+  .species-alert-card { width: 100%; max-width: 360px; padding: 24px 16px 20px; }
+}
+
+@media (max-width: 420px) {
+  .site-header { padding-inline: 11px; }
+  .header-actions { gap: 5px; }
+  .theme-toggle, .profile-toggle, .auth-button { padding-inline: 6px; font-size: 5px; }
+  .journal-shell { padding-inline: 8px; }
+  .journal-intro, .journal-entries { padding: 10px; }
+  .folio-label { font-size: 5px; }
+  .journal-stats dt { font-size: 20px; }
+  .journal-stats dd { font-size: 12px; }
+  .toolbar-actions { gap: 6px; }
+  .family-filter, .filter-control, .sort-control { grid-template-columns: 1fr; gap: 3px; }
+  .profile-page { padding: 5px; }
+  .profile-page-shell { max-height: calc(100vh - 10px); max-height: calc(100dvh - 10px); padding: 10px; }
+  .profile-page-topbar { gap: 6px; }
+  .profile-page-heading h1 { font-size: 21px; }
+  .profile-page-heading p { font-size: 15px; }
+  .profile-page-stats strong { font-size: 20px; }
+  .profile-page-section-actions { grid-template-columns: 1fr; }
+  .profile-page-section-actions > span { order: 2; }
+  .profile-add-button { width: 100%; }
+  .profile-page-favorite-main { grid-template-columns: 60px minmax(0, 1fr); padding-right: 30px; }
+  .profile-page-favorite-photo { width: 60px; height: 58px; }
+  .profile-page-favorite-info strong { font-size: 14px; }
+}
